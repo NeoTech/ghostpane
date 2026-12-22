@@ -168,7 +168,7 @@ try {
   function Buttons { @([T]::Visible('GhostpaneSplit') | % { $r = [T]::Frame($_); [pscustomobject]@{ X = ($r.L + $r.Rt) / 2; Y = ($r.T + $r.B) / 2; W = $r.Rt - $r.L } }) }
   function Centered { $b = Buttons; $p = @(List | sort Id -Unique); $b.Count -eq $p.Count -and !($p | ? { $q = $_.R; !($b | ? { [math]::Abs($_.X - ($q[0] + $q[2]) / 2) -le 1 -and [math]::Abs($_.Y - ($q[1] + $q[3]) / 2) -le 1 }) }) }
   # Clicks the first or second button of the pane with this window.
-  function Split($name, $side) {
+  function Split($name, [int]$side) {
     $q = (List | ? { $_.W -eq ('0x{0:x}' -f [long]$wins[$name]) }).R; $x = ($q[0] + $q[2]) / 2; $y = ($q[1] + $q[3]) / 2
     $b = Buttons | sort { [math]::Abs($_.X - $x) + [math]::Abs($_.Y - $y) } | select -First 1
     [void][T]::SetCursorPos($b.X + $side * $b.W / 4, $b.Y); Start-Sleep -m 80; [T]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -m 30; [T]::Drop()
