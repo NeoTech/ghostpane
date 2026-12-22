@@ -72,6 +72,16 @@ left Shift on European layouts, the comma key on US ones.
     ghostctl list                                 # panes and what is in them
     ghostctl help
 
+## Updates
+
+Ghostpane looks for a new release on GitHub shortly after it starts and then once a
+day, and tells you when there is one. Nothing is downloaded until you choose *Update* in
+the tray menu or run `ghostctl update`. The installer runs only if its SHA-256 matches
+the one published with the release, and Ghostpane then restarts. Windows stay where they are, but the
+panes are cleared. Set `update_check = false` to turn the daily check off.
+
+A copy you built yourself does not replace itself; it opens the releases page instead.
+
 ## Limits
 
 - Programs running as administrator can't be moved, and shortcuts don't work while one
@@ -91,6 +101,7 @@ by hand builds the installer without publishing it.
     cargo test                                              # geometry and settings
     powershell -ExecutionPolicy Bypass -File tests\cli.ps1    # panes, through ghostctl
     powershell -ExecutionPolicy Bypass -File tests\smoke.ps1  # real keys and mouse: hands off
+    powershell -ExecutionPolicy Bypass -File tests\update.ps1 # updates, from a fake GitHub
 
 ## License
 

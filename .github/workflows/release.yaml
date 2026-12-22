@@ -29,7 +29,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Test
-        run: cargo test --locked
+        run: cargo test --locked -- --include-ignored
 
       - name: Build
         run: cargo build --release --locked
@@ -72,10 +72,31 @@ jobs:
           if (Get-Process ghostpane -ErrorAction Ignore) { throw 'the uninstaller left it running' }
           if ((Get-ItemProperty $run).Ghostpane) { throw 'the uninstaller left the startup entry' }
 
+      - name: Try a self-update
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\update.ps1 -Iscc "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if ($LASTEXITCODE) { throw 'self-update failed' }
+
+      - name: Describe the release for the updater
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = Get-Item "dist\ghostpane-$env:VERSION-setup.exe"
+          $asset = [ordered]@{
+            name = $setup.Name
+            browser_download_url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:VERSION/$($setup.Name)"
+            digest = 'sha256:' + (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+          }
+          [ordered]@{ tag_name = "v$env:VERSION"; assets = @($asset) } | ConvertTo-Json -Depth 5 | Tee-Object dist\latest.json
+
       - uses: actions/upload-artifact@v7
         with:
           name: ghostpane-installer
-          path: dist/*-setup.exe
+          path: |
+            dist/*-setup.exe
+            dist/latest.json
           if-no-files-found: error
 
   publish:
@@ -91,4 +112,4 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" ./*-setup.exe --repo "$GITHUB_REPOSITORY" --title "Ghostpane $GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" ./*-setup.exe ./latest.json --repo "$GITHUB_REPOSITORY" --title "Ghostpane $GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -16,6 +16,7 @@ public static class W {
 [void][W]::SetProcessDpiAwarenessContext([IntPtr](-4))
 # Its own settings file, and your startup entry is put back at the end.
 $conf = [IO.Path]::GetTempFileName(); $env:GHOSTPANE_CONFIG = $conf
+function Settings($line) { Set-Content $conf 'update_check=false', $line }; Settings ''
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Startup { (Get-ItemProperty $run).Ghostpane }
 $startup = Startup
@@ -86,12 +87,12 @@ try {
   Check 'errors: unknown pane' (Refused dock --window $h.A --pane 9999); Check 'errors: missing value' (Refused dock --pane)
   Ctl help; Check 'help lists the commands' (($out -join "`n") -match 'split-vertical')
   Ctl reload; Expect 'reload keeps the panes' 'A -'
-  Set-Content $conf 'start_with_windows=true'; Ctl reload
+  Settings 'start_with_windows=true'; Ctl reload
   Check 'start_with_windows=true adds the startup entry' ((Startup) -like "*ghostpane.exe`" --background") (Startup)
-  Set-Content $conf 'gap = 8'; Ctl reload;          Check 'no setting leaves the entry alone' ([bool](Startup))
-  Set-Content $conf 'start_with_windows=false'; Ctl reload; Check 'start_with_windows=false removes it' (!(Startup)) (Startup)
+  Settings 'gap = 8'; Ctl reload;          Check 'no setting leaves the entry alone' ([bool](Startup))
+  Settings 'start_with_windows=false'; Ctl reload; Check 'start_with_windows=false removes it' (!(Startup)) (Startup)
   Ctl reload;                                       Check 'removing it twice is fine' (!(Startup))
-  Set-Content $conf 'start_with_windows=maybe';     Check 'errors: bad setting' (Refused reload); Clear-Content $conf
+  Settings 'start_with_windows=maybe';     Check 'errors: bad setting' (Refused reload); Settings ''
   Ctl reset; Expect 'reset goes back to one empty pane' '-'; Floats 'reset restores windows' A
   Ctl split-vertical --window $h.A; Expect 'ready to quit' 'A -'
   $at = Now A; Ctl quit; [void]$gp.WaitForExit(3000)

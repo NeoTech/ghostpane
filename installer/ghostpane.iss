@@ -1,5 +1,8 @@
 ; Inno Setup script. Build from the repository root after `cargo build --release`:
 ;   iscc /DAppVersion=0.1.0 installer\ghostpane.iss
+#ifndef BinDir
+  #define BinDir "..\target\release"
+#endif
 #ifndef AppVersion
   #error Pass the version: iscc /DAppVersion=x.y.z
 #endif
@@ -24,8 +27,8 @@ OutputBaseFilename=ghostpane-{#AppVersion}-setup
 WizardStyle=modern
 
 [Files]
-Source: "..\target\release\ghostpane.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\target\release\ghostctl.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\ghostpane.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\ghostctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -39,7 +42,15 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\ghostpane.exe"; Description: "Start Ghostpane"; Flags: nowait postinstall skipifsilent
 
+; After a self-update, which runs the installer silently with /RELAUNCH=1.
+Filename: "{app}\ghostpane.exe"; Parameters: "--background --updated"; Flags: nowait; Check: Relaunch
+
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
 procedure Quit;
 var
   Code: Integer;

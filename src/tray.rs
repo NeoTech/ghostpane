@@ -1,6 +1,7 @@
 //! The ghost in the tray, and the registry bits that go with it.
 
 use crate::win::{copy_wide, wide};
+use crate::update::{self, State};
 use crate::{icon, MSG_TRAY};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -16,6 +17,8 @@ pub const CMD_SETTINGS: usize = 4;
 pub const CMD_RELOAD: usize = 5;
 pub const CMD_AUTOSTART: usize = 6;
 pub const CMD_EXIT: usize = 7;
+pub const CMD_CHECK: usize = 8;
+pub const CMD_UPDATE: usize = 9;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -98,6 +101,11 @@ pub fn menu(hwnd: HWND) -> usize {
         line();
         add(CMD_SETTINGS, "Edit settings", 0);
         add(CMD_RELOAD, "Reload settings", 0);
+        match update::state() {
+            State::Available(v) => add(CMD_UPDATE, &format!("Update to {v}"), 0),
+            State::Installing(v) => add(0, &format!("Updating to {v}..."), MF_GRAYED),
+            _ => add(CMD_CHECK, "Check for updates", 0),
+        }
         add(CMD_AUTOSTART, "Start with Windows", if autostart() { MF_CHECKED } else { 0 });
         line();
         add(CMD_EXIT, "Exit (windows stay where they are)", 0);

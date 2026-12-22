@@ -62,6 +62,8 @@ pub struct Config {
     pub gap: i32,
     /// None when the file does not say; then the startup entry is left alone.
     pub start_with_windows: Option<bool>,
+    /// Whether to look for new versions by itself.
+    pub update_check: bool,
     pub bindings: Vec<Binding>,
     /// The keys in effect, as text, in ACTIONS order. Empty when unbound.
     pub keys: Vec<String>,
@@ -132,6 +134,7 @@ fn parse_keys(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Result<(u8, u
 fn parse(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Config {
     let mut gap = 8;
     let mut start_with_windows = None;
+    let mut update_check = true;
     let mut errors = Vec::new();
     let mut keys: Vec<String> = ACTIONS.iter().map(|a| a.2.to_string()).collect();
     for (n, line) in text.lines().enumerate() {
@@ -149,11 +152,11 @@ fn parse(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Config {
                 Ok(v @ 0..=100) => gap = v,
                 _ => errors.push(format!("line {}: gap must be 0 to 100", n + 1)),
             }
-        } else if name == START_WITH_WINDOWS {
-            match value.to_lowercase().as_str() {
-                "true" => start_with_windows = Some(true),
-                "false" => start_with_windows = Some(false),
-                _ => errors.push(format!("line {}: {name} must be true or false", n + 1)),
+        } else if name == START_WITH_WINDOWS || name == "update_check" {
+            match value.to_lowercase().parse() {
+                Ok(on) if name == START_WITH_WINDOWS => start_with_windows = Some(on),
+                Ok(on) => update_check = on,
+                Err(_) => errors.push(format!("line {}: {name} must be true or false", n + 1)),
             }
         } else if let Some(i) = ACTIONS.iter().position(|a| a.0 == name) {
             keys[i] = if value == "none" { String::new() } else { value.to_string() };
@@ -182,7 +185,7 @@ fn parse(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Config {
             }
         }
     }
-    Config { gap, start_with_windows, bindings, keys, errors }
+    Config { gap, start_with_windows, update_check, bindings, keys, errors }
 }
 
 fn default_text() -> String {
@@ -195,7 +198,10 @@ fn default_text() -> String {
          # Space around windows, in pixels.\n\
          gap = 8\n\n\
          # Start Ghostpane when you sign in to Windows: true or false.\n\
-         start_with_windows = false\n",
+         start_with_windows = false\n\n\
+         # Look for new versions on GitHub once a day: true or false. Ghostpane only\n\
+         # tells you about them; it never installs one unasked.\n\
+         update_check = true\n",
     );
     for (name, _, keys, help) in ACTIONS {
         s += &format!("\n# {help}\n{name} = {keys}\n");
@@ -291,6 +297,8 @@ mod tests {
         assert_eq!(read("gap = 1"), None);
         assert_eq!(parse("start_with_windows = maybe", iso).errors.len(), 1);
         assert_eq!(read(&default_text()), Some(false));
+        assert!(parse("", iso).update_check);
+        assert!(!parse("update_check = false", iso).update_check);
     }
 
     #[test]

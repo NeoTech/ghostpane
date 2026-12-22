@@ -46,6 +46,8 @@ fn help() -> String {
          windows           List the windows that can be docked\n  \
          reset             Release all windows and clear the panes\n  \
          reload            Reload the settings\n  \
+         version           Show the version, and whether a newer one is out\n  \
+         update            Download and install the newest version\n  \
          quit              Exit, leaving windows where they are"
 }
 

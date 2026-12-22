@@ -15,10 +15,12 @@ mod ipc;
 mod overlay;
 mod tray;
 mod tree;
+mod update;
 mod win;
 
 use app::App;
 use config::ACTIONS;
+use update::State;
 use std::cell::{Cell, RefCell};
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
@@ -35,18 +37,28 @@ pub const MSG_ACTION: u32 = WM_APP + 2;
 pub const MSG_EVENT: u32 = WM_APP + 3;
 pub const MSG_HOOK_FAILED: u32 = WM_APP + 4;
 pub const MSG_SHORTCUTS: u32 = WM_APP + 5;
+pub const MSG_UPDATE: u32 = WM_APP + 6;
 
 pub const TIMER_SETTLE: usize = 1;
 pub const TIMER_HIDE: usize = 2;
 pub const TIMER_DRAG: usize = 3;
+/// Passed by the installer when it starts Ghostpane after an update.
+const UPDATED: &str = "--updated";
+
+const FIRST_CHECK_MS: u32 = 10_000;
+const DAY_MS: u32 = 24 * 60 * 60 * 1000;
+
 /// Marks the copy that does the work; see `detach`.
 pub const BACKGROUND: &str = "--background";
 
 const TIMER_DISPLAY: usize = 4;
+const TIMER_UPDATE: usize = 5;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The new version the user has been told about, to say it only once.
+    static ANNOUNCED: RefCell<String> = const { RefCell::new(String::new()) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
@@ -70,6 +82,31 @@ fn reload(hwnd: HWND) -> Vec<String> {
     errors
 }
 
+/// Installs the newest version, or shows where to get it when this copy did not
+/// come from the installer.
+fn install_update(hwnd: HWND) {
+    if update::installed() {
+        update::start(hwnd, true, true);
+    } else {
+        open(hwnd, update::RELEASES, null());
+    }
+}
+
+fn update_news(hwnd: HWND, asked: bool) {
+    let say = |text: &str| tray::notify(hwnd, "Ghostpane", text);
+    match update::state() {
+        State::Available(v) => {
+            if ANNOUNCED.replace(v.clone()) != v || asked {
+                say(&format!("Version {v} is available. Right-click the ghost to update."));
+            }
+        }
+        State::Installing(v) => say(&format!("Updating to {v}. Ghostpane restarts by itself.")),
+        State::UpToDate if asked => say(&format!("{} is the newest version.", update::VERSION)),
+        State::Failed(e) if asked => tray::notify(hwnd, "Ghostpane could not update", &e),
+        _ => {}
+    }
+}
+
 /// Handles a request from ghostctl.
 unsafe fn command(hwnd: HWND, from: HWND, l: LPARAM) -> LRESULT {
     let Some(text) = ipc::receive(l) else { return 0 };
@@ -79,6 +116,15 @@ unsafe fn command(hwnd: HWND, from: HWND, l: LPARAM) -> LRESULT {
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
             Ok(String::new())
         }
+        ["version"] => Ok(format!("{}\n{}", update::VERSION, update::describe())),
+        ["update"] if !update::installed() => Err(format!(
+            "This copy was not set up by the installer. Get the newest version at {}",
+            update::RELEASES
+        )),
+        ["update"] if update::start(hwnd, true, true) => {
+            Ok("Looking for a new version. If there is one, Ghostpane installs it and restarts.".into())
+        }
+        ["update"] => Err("Already checking for updates, try again in a moment.".into()),
         ["reload"] => match reload(hwnd) {
             errors if errors.is_empty() => Ok(String::new()),
             errors => Err(errors.join("\n")),
@@ -104,6 +150,13 @@ fn load_config(hwnd: HWND) -> (i32, Vec<String>) {
         config.errors.push("could not change the Windows startup entry".into());
     }
     hooks::set_bindings(config.bindings);
+    unsafe {
+        if config.update_check {
+            SetTimer(hwnd, TIMER_UPDATE, FIRST_CHECK_MS, None);
+        } else {
+            KillTimer(hwnd, TIMER_UPDATE);
+        }
+    }
     if !config.errors.is_empty() {
         tray::notify(hwnd, "Check your Ghostpane settings", &config.errors.join("\n"));
     } else if first_run {
@@ -126,23 +179,24 @@ fn show_shortcuts() {
     help::toggle(rows);
 }
 
+/// Opens a program, file or web page.
+fn open(hwnd: HWND, what: &str, arguments: *const u16) {
+    let (verb, what) = (wide("open"), wide(what));
+    unsafe {
+        ShellExecuteW(hwnd, verb.as_ptr(), what.as_ptr(), arguments, null(), SW_SHOWNORMAL);
+    }
+}
+
 fn open_menu(hwnd: HWND) {
     match tray::menu(hwnd) {
         tray::CMD_SHOW => with_app(App::flash),
         tray::CMD_KEYS => show_shortcuts(),
         tray::CMD_RESET => with_app(App::reset),
-        tray::CMD_SETTINGS => unsafe {
-            // Named explicitly: .conf files usually have no program assigned.
+        tray::CMD_SETTINGS => {
+            // Notepad by name: .conf files usually have no program assigned.
             let file = wide(&format!("\"{}\"", config::path().display()));
-            ShellExecuteW(
-                hwnd,
-                wide("open").as_ptr(),
-                wide("notepad.exe").as_ptr(),
-                file.as_ptr(),
-                null(),
-                SW_SHOWNORMAL,
-            );
-        },
+            open(hwnd, "notepad.exe", file.as_ptr());
+        }
         tray::CMD_RELOAD => {
             reload(hwnd);
         }
@@ -153,6 +207,10 @@ fn open_menu(hwnd: HWND) {
                 Err(e) => tray::notify(hwnd, "Cannot save the settings", &e.to_string()),
             }
         }
+        tray::CMD_CHECK => {
+            update::start(hwnd, true, false);
+        }
+        tray::CMD_UPDATE => install_update(hwnd),
         tray::CMD_EXIT => unsafe {
             DestroyWindow(hwnd);
         },
@@ -164,6 +222,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     match msg {
         MSG_ACTION => with_app(|a| a.act(ACTIONS[w].1)),
         MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
+        MSG_UPDATE => update_news(hwnd, w != 0),
         MSG_SHORTCUTS => show_shortcuts(),
         MSG_TRAY => match l as u32 {
             WM_LBUTTONUP => with_app(App::flash),
@@ -178,6 +237,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             KillTimer(hwnd, TIMER_DISPLAY);
             tray::update(hwnd);
             with_app(App::refresh_monitors);
+        }
+        WM_TIMER if w == TIMER_UPDATE => {
+            SetTimer(hwnd, TIMER_UPDATE, DAY_MS, None);
+            update::start(hwnd, false, false);
         }
         WM_TIMER => with_app(|a| a.on_timer(w)),
         // These come in bursts, and are sent rather than posted: wait for quiet.
@@ -268,6 +331,10 @@ fn main() {
         let (gap, _) = load_config(hwnd);
         APP.set(Some(App::new(hwnd, overlay::Overlay::new(instance), gap)));
         hooks::start(hwnd);
+        if std::env::args().any(|a| a == UPDATED) {
+            tray::notify(hwnd, "Ghostpane", &format!("Updated to {}.", update::VERSION));
+            update::clean_up();
+        }
 
         let mut msg = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

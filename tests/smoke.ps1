@@ -75,7 +75,8 @@ function At($what, $name, $want) {
 
 try {
   if (Get-Process ghostpane -EA SilentlyContinue) { throw 'Ghostpane is already running, quit it first' }
-  $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); $gp = Start-Process $Exe '--background' -PassThru; Start-Sleep -m 800
+  $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'
+  $gp = Start-Process $Exe '--background' -PassThru; Start-Sleep -m 800
   Start-TestWindow A 300 200; Start-TestWindow B 900 300; Start-TestWindow C 1200 500
   'A', 'B', 'C' | % { Wait-TestWindow $_ }; Start-Sleep -m 400
   $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
