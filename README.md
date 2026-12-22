@@ -154,9 +154,9 @@ that something else ended Ghostpane.
 
 ## Releases
 
-The *Release* workflow builds, tests and packages the installer. To publish a version,
-set it in `Cargo.toml` and push a matching tag, such as `v0.1.0`. Running the workflow
-by hand builds the installer without publishing it.
+Every push to `main` builds and packages Ghostpane on GitHub and runs all the tests below,
+with real windows, keys and mouse. To publish a version, set it in `Cargo.toml` and push a
+matching tag, such as `v0.1.0`. It is released only if every test passes.
 
 The `.pdb` file with each release turns the addresses in a crash log into lines of source.
 
@@ -169,6 +169,7 @@ The `.pdb` file with each release turns the addresses in a crash log into lines 
     powershell -ExecutionPolicy Bypass -File tests\arrange.ps1 # tabs and the arranger: hands off
     powershell -ExecutionPolicy Bypass -File tests\update.ps1 # updates, from a fake GitHub
     powershell -ExecutionPolicy Bypass -File tests\crash.ps1 # the crash log and what comes back
+    powershell -ExecutionPolicy Bypass -File tests\stress.ps1 # fast random switching: hands off
 
 ## License
 

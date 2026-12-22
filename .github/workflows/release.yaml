@@ -1,9 +1,11 @@
-name: Release
+name: Test and release
 
 on:
   push:
-    tags: ["v*"]
-  workflow_dispatch: # Builds and tests the installer without publishing it.
+    branches: [main]
+    tags: ["v*"] # Only these are published.
+  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -105,7 +107,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [crash, cli, smoke, desktops, arrange]
+        suite: [crash, cli, smoke, desktops, arrange, stress]
+    name: ${{ matrix.suite }}
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
