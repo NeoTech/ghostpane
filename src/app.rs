@@ -5,7 +5,7 @@ use crate::config::{Action, ACTIONS};
 use crate::desktop::{self, Id, Task};
 use crate::overlay::{Overlay, Shape};
 use crate::pattern::{self, Pattern, MAX_COLUMNS, MAX_ROWS, PRESETS};
-use crate::splitter::{Splitter, Target, AXES};
+use crate::splitter::{Splitter, Target, AXES, REMOVE};
 use crate::tabs::Strip;
 use crate::tree::{neighbor, Axis, Dir, PaneId, Rect, Tree, MIN_PANE};
 use crate::{crash, hooks, tray, win};
@@ -16,6 +16,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const FLASH_MS: u32 = 1800;
+/// The same when a pane was selected, to leave time to do something with it.
+const SELECT_MS: u32 = 4000;
+const SELECT_HOLD_MS: u32 = 300;
 const RESIZE_STEP: i32 = 40;
 /// Longer than the animation between desktops.
 const DESKTOP_MS: u32 = 700;
@@ -169,6 +172,8 @@ pub struct App {
     tab_modifiers: u8,
     /// Holding these shows the split buttons. 0 for never.
     split_modifiers: u8,
+    /// Holding these keeps the panes showing. 0 for never.
+    select_modifiers: u8,
     splitter: Splitter,
     /// Ticks that they have been held.
     hold: i32,
@@ -198,6 +203,7 @@ impl App {
             watching_tabs: false,
             tab_modifiers: 0,
             split_modifiers: 0,
+            select_modifiers: 0,
             splitter: Splitter::new(hwnd),
             hold: 0,
             save_due: false,
@@ -207,9 +213,10 @@ impl App {
         app
     }
 
-    pub fn set_modifiers(&mut self, [tab, split]: [u8; 2]) {
+    pub fn set_modifiers(&mut self, [tab, split, select]: [u8; 3]) {
         self.tab_modifiers = tab;
         self.split_modifiers = split;
+        self.select_modifiers = select;
     }
 
     pub fn set_gap(&mut self, gap: i32) {
@@ -597,7 +604,14 @@ impl App {
         }
         match id {
             TIMER_SETTLE if self.drag.is_none() => self.place_all(),
-            TIMER_HIDE if self.drag.is_none() => self.overlay.hide(),
+            TIMER_HIDE if self.drag.is_none() => {
+                // The next key may be for the selected pane, so it must not change now.
+                if self.select_modifiers != 0 && hooks::modifiers() == self.select_modifiers {
+                    self.timer(TIMER_HIDE, SELECT_HOLD_MS);
+                } else {
+                    self.overlay.hide();
+                }
+            }
             TIMER_DESKTOP if self.drag.is_none() => {
                 self.sync_desktop();
                 self.drop_moved();
@@ -869,17 +883,7 @@ impl App {
             }
             Action::ClosePane => {
                 let pane = self.current();
-                if let Some(stack) = self.docked.remove(&pane) {
-                    for d in stack.tabs {
-                        win::restore(d.hwnd, &d.before);
-                    }
-                }
-                self.zoomed = None;
-                self.active = pane;
-                if let Some(next) = self.monitor_of(pane).and_then(|m| m.tree.remove(pane)) {
-                    self.active = next;
-                }
-                self.apply();
+                self.close_pane(pane);
             }
             Action::Zoom => {
                 if let Some(pane) = self.current_window().and_then(|h| self.pane_of(h)) {
@@ -908,7 +912,11 @@ impl App {
                 }
                 return;
             }
-            Action::Show => {}
+            Action::Show => {
+                self.select_empty();
+                self.show(Some(self.active));
+                return self.timer(TIMER_HIDE, SELECT_MS);
+            }
             Action::Arranger => {
                 unsafe { PostMessageW(self.hwnd, crate::MSG_ARRANGER, 0, 0) };
                 return;
@@ -920,6 +928,37 @@ impl App {
             }
         }
         self.flash();
+    }
+
+    /// Selects an empty pane, and the next one when the panes are showing already.
+    fn select_empty(&mut self) {
+        let panes = self.panes();
+        let empty = |id: &PaneId| !self.docked.contains_key(id);
+        if !self.overlay.visible() && empty(&self.active) {
+            return;
+        }
+        let after = panes.iter().position(|p| p.0 == self.active).map_or(0, |i| i + 1);
+        let mut order = panes.iter().cycle().skip(after).take(panes.len()).map(|p| p.0);
+        self.active = order.find(empty).unwrap_or(self.active);
+    }
+
+    /// Removes a pane and puts its windows back where they were. Its neighbor gets the
+    /// space. The last pane of a monitor stays.
+    fn close_pane(&mut self, pane: PaneId) {
+        if self.monitor_of(pane).is_none() {
+            return;
+        }
+        if let Some(stack) = self.docked.remove(&pane) {
+            for d in stack.tabs {
+                win::restore(d.hwnd, &d.before);
+            }
+        }
+        self.zoomed = None;
+        self.active = pane;
+        if let Some(next) = self.monitor_of(pane).and_then(|m| m.tree.remove(pane)) {
+            self.active = next;
+        }
+        self.apply();
     }
 
     fn split(&mut self, axis: Axis) {
@@ -953,14 +992,21 @@ impl App {
         Some(new)
     }
 
-    /// A split button was clicked.
-    pub fn split_clicked(&mut self, axis: usize, pane: PaneId) {
-        if self.split_pane(pane, AXES[axis.min(1)]).is_some() {
+    /// One of the buttons on a pane was clicked.
+    pub fn button_clicked(&mut self, button: usize, pane: PaneId) {
+        if self.drag.is_some() {
+            return;
+        }
+        if button == REMOVE {
+            self.close_pane(pane);
+        } else if self.split_pane(pane, AXES[button.min(1)]).is_some() {
             self.apply();
-            self.flash();
-            if self.splitter.visible() {
-                self.show_splitter(); // For the new panes, and above what flashes.
-            }
+        } else {
+            return;
+        }
+        self.flash();
+        if self.splitter.visible() {
+            self.show_splitter(); // For the changed panes, and above what flashes.
         }
     }
 
@@ -970,7 +1016,7 @@ impl App {
         self.timer(TIMER_HOLD, HOLD_TICK_MS);
     }
 
-    /// Shows the split buttons while their keys are held, and stops once all are up.
+    /// Shows the buttons on the panes while their keys are held, and stops once all are up.
     fn hold_tick(&mut self) {
         if self.drag.is_none() && hooks::only_held(self.split_modifiers) {
             self.hold += 1;
@@ -996,10 +1042,11 @@ impl App {
         let mut panes = self.panes();
         panes.retain(|p| self.zoomed.is_none_or(|z| z == p.0));
         let target = |(pane, r): (PaneId, Rect)| {
-            let can = AXES.map(|axis| splittable(r, axis));
-            if can == [false; 2] {
-                return None;
-            }
+            let [columns, rows] = AXES.map(|axis| splittable(r, axis));
+            // The only pane of a monitor stays, but its windows can be released.
+            let m = self.monitors.iter().find(|m| m.present && m.tree.contains(pane))?;
+            let several = m.tree.layout(m.area).len() > 1;
+            let can = [columns, rows, several || self.docked.contains_key(&pane)];
             Some(Target { pane, rect: self.target(pane)?, can })
         };
         let targets = panes.into_iter().filter_map(target).collect();

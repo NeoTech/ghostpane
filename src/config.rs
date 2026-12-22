@@ -30,7 +30,7 @@ pub const ACTIONS: &[(&str, Action, &str, &str)] = &[
     ("release",          Action::Release,              "win+shift+backspace",  "Release the window from its pane"),
     ("close-pane",       Action::ClosePane,            "win+shift+x",          "Remove the pane (its window is released)"),
     ("zoom",             Action::Zoom,                 "win+shift+z",          "Zoom the window to full screen and back"),
-    ("show-panes",       Action::Show,                 "win+shift+q",          "Show the panes for a moment"),
+    ("show-panes",       Action::Show,                 "win+shift+q",          "Show the panes and select an empty one"),
     ("shortcuts",        Action::Shortcuts,            "win+shift+h",          "Show this list of shortcuts"),
     ("arranger",         Action::Arranger,             "win+shift+g",          "Arrange many windows at once"),
     ("next-tab",         Action::Tab(true),            "win+shift+pagedown",   "Next window in this pane"),
@@ -204,6 +204,11 @@ impl Config {
     /// Holding these shows the tabs.
     pub fn tab_modifiers(&self) -> u8 {
         self.modifiers([Action::Tab(true), Action::Tab(false)])
+    }
+
+    /// Holding these keeps the panes showing, and with them the selection.
+    pub fn select_modifiers(&self) -> u8 {
+        self.modifiers([Action::Show, Action::ClosePane])
     }
 
     /// Holding these shows the split buttons.

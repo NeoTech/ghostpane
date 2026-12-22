@@ -39,9 +39,9 @@ line), need nothing else installed.
 | Win+Ctrl+Shift+arrows | Push the divider |
 | Win+Shift+Enter | Dock the focused window |
 | Win+Shift+Backspace | Release the window to where it was before |
-| Win+Shift+X | Remove the pane and release its window |
+| Win+Shift+X | Remove the pane and release its windows |
 | Win+Shift+Z | Zoom the window to the whole screen, and back |
-| Win+Shift+Q | Show the panes for a moment |
+| Win+Shift+Q | Show the panes and select an empty one; again for the next |
 | Win+Shift+G | Arrange many windows at once |
 | Win+Shift+PageUp / PageDown | Switch between the windows in a pane |
 | Win+Shift+H | Show all shortcuts |
@@ -53,7 +53,9 @@ line), need nothing else installed.
   full pane adds it there as a tab.
 - Docked windows are locked: dragged without Ctrl, they snap back. Dragging their
   border moves the divider.
-- Closing a program leaves its pane empty.
+- Closing a program leaves its pane empty. To remove it, press Win+Shift+Q until it is
+  highlighted, then Win+Shift+X. The selection lasts while you hold Win+Shift, and a few
+  seconds after.
 
 These replace a few Windows shortcuts while Ghostpane runs, such as Win+Shift+arrows
 (move to another monitor) and Win+Alt+up/down (snap to top/bottom).
@@ -73,13 +75,14 @@ the `next-tab` shortcut in the settings, hold the modifier keys of that one inst
 
 ![Tabs at the top of a pane](docs/tabs.png)
 
-## Splitting with the mouse
+## Splitting and removing with the mouse
 
-Hold Win+Shift for a moment and every pane shows two buttons in its middle: one splits it
-side by side, the other top and bottom. They stay while you hold the keys, so you can click
+Hold Win+Shift for a moment and every pane shows buttons in its middle: split it side by
+side, split it top and bottom, or remove it. Removing a pane never closes its windows; they
+go back to where they were. The buttons stay while you hold the keys, so you can click
 several in a row to set up a screen. Any other key hides them.
 
-![Split buttons on three panes](docs/split.png)
+![Buttons on three panes](docs/split.png)
 
 If you change the `split-vertical` shortcut in the settings, hold its modifier keys instead.
 

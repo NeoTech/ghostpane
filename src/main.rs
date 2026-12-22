@@ -174,7 +174,7 @@ fn note(msg: u32, w: WPARAM, l: LPARAM) {
         },
         MSG_TAB => ("tab clicked, window", l),
         MSG_ARRANGER => ("arranger", 0),
-        MSG_SPLIT => ("split clicked, pane", l),
+        MSG_SPLIT => ("pane button clicked, pane", l),
         MSG_SHORTCUTS => ("shortcut list", 0),
         MSG_TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => ("tray icon", l),
         WM_COPYDATA => ("ghostctl", 0),
@@ -187,9 +187,9 @@ fn note(msg: u32, w: WPARAM, l: LPARAM) {
 
 /// Applies the settings. Returns what the app needs, the gap and the modifiers that
 /// show tabs and split buttons, and what is wrong with the file.
-fn load_config(hwnd: HWND) -> (i32, [u8; 2], Vec<String>) {
+fn load_config(hwnd: HWND) -> (i32, [u8; 3], Vec<String>) {
     let (mut config, first_run) = config::load();
-    let modifiers = [config.tab_modifiers(), config.split_modifiers()];
+    let modifiers = [config.tab_modifiers(), config.split_modifiers(), config.select_modifiers()];
     if config.start_with_windows.is_some_and(|on| !(on && tray::autostart()) && !tray::set_autostart(on)) {
         config.errors.push("could not change the Windows startup entry".into());
     }
@@ -277,7 +277,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         MSG_DESKTOP => with_app(App::desktop_done),
         MSG_TAB => win::focus(l as HWND),
         MSG_HOLD => with_app(App::hold_start),
-        MSG_SPLIT => with_app(|a| a.split_clicked(w, l as u32)),
+        MSG_SPLIT => with_app(|a| a.button_clicked(w, l as u32)),
         MSG_ARRANGER => open_arranger(hwnd),
         MSG_ARRANGE => {
             if let Some((mode, pattern)) = arranger::choice() {

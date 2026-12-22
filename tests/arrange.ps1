@@ -68,9 +68,9 @@ try {
 
   # The split buttons, on a layout that shows off both kinds.
   Focus '1'; Ctl arrange --pattern main-left --window $prefix; Start-Sleep -m 900
-  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 24, ($a.Top + $a.Bottom) / 2)
+  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 50, ($a.Top + $a.Bottom) / 2)
   [D]::Key($WIN, $false); [D]::Key($SHIFT, $false); Check 'split buttons on all three panes' (Until { [D]::Visible('GhostpaneSplit').Count -eq 3 })
-  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 26, ($a.Top + $a.Bottom) / 2); Start-Sleep -m 900
+  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 52, ($a.Top + $a.Bottom) / 2); Start-Sleep -m 900
   Shot split @($a.Left, $a.Top, $a.Right, $a.Bottom); [D]::Key($SHIFT, $true); [D]::Key($WIN, $true)
   Ctl arrange --pattern 2x2 --window $prefix; Holds 'and back to four panes' 5 4
 
