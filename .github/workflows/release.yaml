@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: # Builds and tests the installer without publishing it.
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version $version in Cargo.toml"
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      - name: Build installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" installer\ghostpane.iss
+          if ($LASTEXITCODE) { throw 'Inno Setup failed' }
+
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist\*-setup.exe).FullName
+          $dir = "$env:RUNNER_TEMP\ghostpane"
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          function Install {
+            $p = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /DIR=`"$dir`"" -Wait -PassThru
+            if ($p.ExitCode) { throw "installer exited with $($p.ExitCode)" }
+          }
+          Install
+          & "$dir\ghostpane.exe"
+          Start-Sleep 3
+          & "$dir\ghostctl.exe" list
+          if ($LASTEXITCODE) { throw 'the installed Ghostpane does not answer' }
+          Set-Content "$HOME\.ghostpane.conf" 'start_with_windows=true'
+          & "$dir\ghostctl.exe" reload
+          if (!(Get-ItemProperty $run).Ghostpane) { throw 'no startup entry' }
+
+          Install # Over the running copy, like an upgrade.
+          if (Get-Process ghostpane -ErrorAction Ignore) { throw 'the upgrade did not stop the old copy' }
+          & "$dir\ghostpane.exe"
+          Start-Sleep 3
+
+          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          foreach ($i in 1..20) { if (!(Test-Path "$dir\ghostpane.exe")) { break }; Start-Sleep 1 }
+          if (Test-Path "$dir\ghostpane.exe") { throw 'the uninstaller left files behind' }
+          if (Get-Process ghostpane -ErrorAction Ignore) { throw 'the uninstaller left it running' }
+          if ((Get-ItemProperty $run).Ghostpane) { throw 'the uninstaller left the startup entry' }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ghostpane-installer
+          path: dist/*-setup.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ghostpane-installer
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" ./*-setup.exe --repo "$GITHUB_REPOSITORY" --title "Ghostpane $GITHUB_REF_NAME" --generate-notes --verify-tag

@@ -1,0 +1,278 @@
+//! Ghostpane: tmux-style panes for the windows on your desktop.
+//!
+//! Windows are only ever moved and resized from outside. Nothing is injected
+//! into, reparented under, or owned by Ghostpane, so quitting (or crashing)
+//! leaves every program running exactly where it is.
+
+#![windows_subsystem = "windows"]
+
+mod app;
+mod config;
+mod help;
+mod hooks;
+mod icon;
+mod ipc;
+mod overlay;
+mod tray;
+mod tree;
+mod win;
+
+use app::App;
+use config::ACTIONS;
+use std::cell::{Cell, RefCell};
+use std::mem::zeroed;
+use std::ptr::{null, null_mut};
+use win::wide;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub const MSG_TRAY: u32 = WM_APP + 1;
+pub const MSG_ACTION: u32 = WM_APP + 2;
+pub const MSG_EVENT: u32 = WM_APP + 3;
+pub const MSG_HOOK_FAILED: u32 = WM_APP + 4;
+pub const MSG_SHORTCUTS: u32 = WM_APP + 5;
+
+pub const TIMER_SETTLE: usize = 1;
+pub const TIMER_HIDE: usize = 2;
+pub const TIMER_DRAG: usize = 3;
+/// Marks the copy that does the work; see `detach`.
+pub const BACKGROUND: &str = "--background";
+
+const TIMER_DISPLAY: usize = 4;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static KEYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Runs `f` on the app, or returns None if another call is still inside. That
+/// cannot happen for posted messages, only for sent ones (WM_COPYDATA).
+fn try_app<T>(f: impl FnOnce(&mut App) -> T) -> Option<T> {
+    APP.with(|a| a.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+fn with_app(f: impl FnOnce(&mut App)) {
+    try_app(f);
+}
+
+/// Reloads the settings. Returns what is wrong with them, if anything.
+fn reload(hwnd: HWND) -> Vec<String> {
+    let (gap, errors) = load_config(hwnd);
+    with_app(|a| {
+        a.set_gap(gap);
+        a.flash();
+    });
+    errors
+}
+
+/// Handles a request from ghostctl.
+unsafe fn command(hwnd: HWND, from: HWND, l: LPARAM) -> LRESULT {
+    let Some(text) = ipc::receive(l) else { return 0 };
+    let args: Vec<&str> = text.split('\n').collect();
+    let result = match args[..] {
+        ["quit"] => {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            Ok(String::new())
+        }
+        ["reload"] => match reload(hwnd) {
+            errors if errors.is_empty() => Ok(String::new()),
+            errors => Err(errors.join("\n")),
+        },
+        _ => match try_app(|a| a.command(&args)) {
+            Some(result) => result,
+            None => return 0, // Busy: ghostctl tries again.
+        },
+    };
+    let (code, answer) = match result {
+        Ok(text) => (ipc::OK, text),
+        Err(text) => (ipc::FAILED, text),
+    };
+    if !answer.is_empty() {
+        ipc::send(from, hwnd, &answer);
+    }
+    code
+}
+
+fn load_config(hwnd: HWND) -> (i32, Vec<String>) {
+    let (mut config, first_run) = config::load();
+    if config.start_with_windows.is_some_and(|on| !(on && tray::autostart()) && !tray::set_autostart(on)) {
+        config.errors.push("could not change the Windows startup entry".into());
+    }
+    hooks::set_bindings(config.bindings);
+    if !config.errors.is_empty() {
+        tray::notify(hwnd, "Check your Ghostpane settings", &config.errors.join("\n"));
+    } else if first_run {
+        let text = format!(
+            "Focus a window and press {} to split the screen. Right-click the ghost to see all shortcuts.",
+            config.keys[0]
+        );
+        tray::notify(hwnd, "Ghostpane is running", &text);
+    }
+    KEYS.set(config.keys);
+    (config.gap, config.errors)
+}
+
+fn show_shortcuts() {
+    let mut rows: Vec<(String, String)> = KEYS.with_borrow(|keys| {
+        let bound = ACTIONS.iter().zip(keys).filter(|(_, keys)| !keys.is_empty());
+        bound.map(|(action, keys)| (keys.clone(), action.3.to_string())).collect()
+    });
+    rows.push(("ctrl+drag".into(), "Drop a window into a pane".into()));
+    help::toggle(rows);
+}
+
+fn open_menu(hwnd: HWND) {
+    match tray::menu(hwnd) {
+        tray::CMD_SHOW => with_app(App::flash),
+        tray::CMD_KEYS => show_shortcuts(),
+        tray::CMD_RESET => with_app(App::reset),
+        tray::CMD_SETTINGS => unsafe {
+            // Named explicitly: .conf files usually have no program assigned.
+            let file = wide(&format!("\"{}\"", config::path().display()));
+            ShellExecuteW(
+                hwnd,
+                wide("open").as_ptr(),
+                wide("notepad.exe").as_ptr(),
+                file.as_ptr(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        },
+        tray::CMD_RELOAD => {
+            reload(hwnd);
+        }
+        tray::CMD_AUTOSTART => {
+            // Through the settings file, so that the two never disagree.
+            match config::save_start_with_windows(!tray::autostart()) {
+                Ok(()) => drop(reload(hwnd)),
+                Err(e) => tray::notify(hwnd, "Cannot save the settings", &e.to_string()),
+            }
+        }
+        tray::CMD_EXIT => unsafe {
+            DestroyWindow(hwnd);
+        },
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        MSG_ACTION => with_app(|a| a.act(ACTIONS[w].1)),
+        MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
+        MSG_SHORTCUTS => show_shortcuts(),
+        MSG_TRAY => match l as u32 {
+            WM_LBUTTONUP => with_app(App::flash),
+            WM_RBUTTONUP => open_menu(hwnd),
+            _ => {}
+        },
+        WM_COPYDATA => return command(hwnd, w as HWND, l),
+        MSG_HOOK_FAILED => {
+            tray::notify(hwnd, "Ghostpane", "Windows refused the keyboard hook. Shortcuts are off.")
+        }
+        WM_TIMER if w == TIMER_DISPLAY => {
+            KillTimer(hwnd, TIMER_DISPLAY);
+            tray::update(hwnd);
+            with_app(App::refresh_monitors);
+        }
+        WM_TIMER => with_app(|a| a.on_timer(w)),
+        // These come in bursts, and are sent rather than posted: wait for quiet.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            SetTimer(hwnd, TIMER_DISPLAY, 500, None);
+        }
+        WM_CLOSE => {
+            DestroyWindow(hwnd);
+        }
+        WM_DESTROY => {
+            tray::remove(hwnd);
+            PostQuitMessage(0);
+        }
+        // Explorer restarted, so the icon has to be added again.
+        _ if msg == TASKBAR_CREATED.get() && msg != 0 => tray::update(hwnd),
+        _ => return DefWindowProcW(hwnd, msg, w, l),
+    }
+    0
+}
+
+/// Starts a second copy that shares nothing with the shell and returns. Shells
+/// such as Git Bash, and scripts, otherwise wait until Ghostpane exits.
+fn detach() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut line = wide(&format!("\"{}\" {BACKGROUND}", exe.display()));
+    unsafe {
+        let mut startup: STARTUPINFOW = zeroed();
+        startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut process: PROCESS_INFORMATION = zeroed();
+        let started = CreateProcessW(
+            null(),
+            line.as_mut_ptr(),
+            null(),
+            null(),
+            0, // Inherit nothing: an inherited pipe would keep the shell waiting.
+            0,
+            null(),
+            null(),
+            &startup,
+            &mut process,
+        ) != 0;
+        if started {
+            CloseHandle(process.hProcess);
+            CloseHandle(process.hThread);
+        }
+        started
+    }
+}
+
+fn main() {
+    if !std::env::args().any(|a| a == BACKGROUND) && detach() {
+        return;
+    }
+    unsafe {
+        CreateMutexW(null(), 0, wide("Local\\Ghostpane.SingleInstance").as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            return;
+        }
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let instance = GetModuleHandleW(null());
+        let class = wide("Ghostpane");
+        let mut wc: WNDCLASSW = zeroed();
+        wc.lpfnWndProc = Some(wndproc);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        TASKBAR_CREATED.set(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+        // Never shown, but a normal window: message-only ones miss broadcasts.
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
+            class.as_ptr(),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            instance,
+            null(),
+        );
+        if hwnd.is_null() {
+            return;
+        }
+        tray::update(hwnd);
+        let (gap, _) = load_config(hwnd);
+        APP.set(Some(App::new(hwnd, overlay::Overlay::new(instance), gap)));
+        hooks::start(hwnd);
+
+        let mut msg = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}

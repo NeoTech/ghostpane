@@ -1,0 +1,9 @@
+# Build output
+/target/
+/dist/
+
+# Cargo downloads, if CARGO_HOME or `cargo vendor` puts them here
+/.cargo/registry/
+/.cargo/git/
+/.cargo/bin/
+/vendor/
