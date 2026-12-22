@@ -193,15 +193,16 @@ try {
 
   # Win+Shift+Q selects the empty panes in turn, for Win+Shift+X to remove.
   function Selected { (List | ? { $_.F -match '\*' } | select -First 1) }
-  Focus A; $picked = 1..3 | % { Press $WIN, $SHIFT, 0x51; Selected }
-  Check 'Win+Shift+Q selects one empty pane after the other' (!($picked | ? { $_.W -ne '-' }) -and $picked[0].Id -ne $picked[1].Id -and $picked[0].Id -eq $picked[2].Id) "$($picked | % { $_.Id + ' ' + $_.W })"
+  Focus A; $empty = @(Empty).Count; $picked = @(1..($empty + 1) | % { Press $WIN, $SHIFT, 0x51; Selected })
+  Check 'Win+Shift+Q selects one empty pane after the other' ($empty -gt 1 -and !($picked | ? { $_.W -ne '-' }) -and @($picked.Id | sort -Unique).Count -eq $empty -and $picked[0].Id -eq $picked[-1].Id) "$($picked | % { $_.Id + ' ' + $_.W })"
   Check 'the focus stays in the window' ([T]::GetForegroundWindow() -eq $wins.A)
   [T]::Key($WIN, $false); [T]::Key($SHIFT, $false); Start-Sleep 5; [T]::Key(0x58, $false); [T]::Key(0x58, $true)
-  Check 'Win+Shift+X removes it, however long the keys are held' ((Soon { (List).Id -notcontains $picked[2].Id }) -and @(Empty).Count -eq 1 -and (Has A)) "$((List | % { $_.Id + ' ' + $_.W }) -join ', ')"
+  Check 'Win+Shift+X removes it, however long the keys are held' ((Soon { (List).Id -notcontains $picked[-1].Id }) -and @(Empty).Count -eq $empty - 1 -and (Has A)) "$((List | % { $_.Id + ' ' + $_.W }) -join ', ')"
   [T]::Key($SHIFT, $true); [T]::Key($WIN, $true); Start-Sleep -m 200
 
   [T]::Key($WIN, $false); [T]::Key($SHIFT, $false); [void](Soon { Centered })
-  $e = @(Empty)[0]; Click $e.R 1; Check 'clicking the cross removes an empty pane' ((Soon { !(Empty) }) -and (Has A)) "$((List | % { $_.Id + ' ' + $_.W }) -join ', ')"
+  foreach ($e in 2..$empty) { $left = @(Empty); Click $left[0].R 1; [void](Soon { @(Empty).Count -lt $left.Count }); [void](Soon { Centered }) }
+  Check 'clicking the cross removes empty panes, one after the other' ((Soon { !(Empty) }) -and (Has A)) "$((List | % { $_.Id + ' ' + $_.W }) -join ', ')"
   Check 'the buttons follow' (Soon { Centered })
   Split A 1; Check 'and a pane with a window, which floats again' (Soon { !(Has A) }); Check 'the window is still there' ([T]::IsWindowVisible($wins.A))
   [T]::Key($SHIFT, $true); [T]::Key($WIN, $true); Start-Sleep -m 200

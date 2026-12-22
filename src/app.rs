@@ -174,6 +174,8 @@ pub struct App {
     split_modifiers: u8,
     /// Holding these keeps the panes showing. 0 for never.
     select_modifiers: u8,
+    /// Whether the panes are showing because one was selected.
+    selected: bool,
     splitter: Splitter,
     /// Ticks that they have been held.
     hold: i32,
@@ -204,6 +206,7 @@ impl App {
             tab_modifiers: 0,
             split_modifiers: 0,
             select_modifiers: 0,
+            selected: false,
             splitter: Splitter::new(hwnd),
             hold: 0,
             save_due: false,
@@ -606,7 +609,8 @@ impl App {
             TIMER_SETTLE if self.drag.is_none() => self.place_all(),
             TIMER_HIDE if self.drag.is_none() => {
                 // The next key may be for the selected pane, so it must not change now.
-                if self.select_modifiers != 0 && hooks::modifiers() == self.select_modifiers {
+                let held = hooks::modifiers();
+                if self.selected && held != 0 && held == self.select_modifiers {
                     self.timer(TIMER_HIDE, SELECT_HOLD_MS);
                 } else {
                     self.overlay.hide();
@@ -635,6 +639,7 @@ impl App {
     }
 
     pub fn flash(&mut self) {
+        self.selected &= self.overlay.visible();
         self.show(Some(self.active));
         self.timer(TIMER_HIDE, FLASH_MS);
     }
@@ -914,6 +919,7 @@ impl App {
             }
             Action::Show => {
                 self.select_empty();
+                self.selected = true;
                 self.show(Some(self.active));
                 return self.timer(TIMER_HIDE, SELECT_MS);
             }
