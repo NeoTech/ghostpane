@@ -1,5 +1,6 @@
 //! Keeps the panes in a file while Ghostpane runs, to bring them back after a crash.
-//! Closing normally removes the file, so finding one means Ghostpane did not.
+//! Closing normally removes the file, so finding one means Ghostpane did not, or that the
+//! installer put it back after closing the old version for an update.
 //!
 //! Windows are remembered by handle and process, never by title.
 

@@ -83,8 +83,11 @@ try {
     Start-Process "$work\setup\ghostpane-0.0.1-setup.exe" "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER /DIR=`"$dir`"" -Wait
     & "$dir\ghostpane.exe"; Start-Sleep 2
     Check 'the old version runs' (WaitFor '^0\.0\.1' 10) $last
+    [void](Ctl split-vertical); [void](Ctl split-horizontal); Start-Sleep 2; $panes = @(Ctl list)
+    Check 'three panes before the update' ($panes.Count -eq 3) ($panes -join ' | ')
     [void](Ctl update)
     Check 'it updates and restarts as the new version' (WaitFor '^9\.9\.9' 60) $last
+    Start-Sleep 1; $now = @(Ctl list); Check 'the panes survive the update' (($now -join ' | ') -eq ($panes -join ' | ')) "$($now -join ' | '), before: $($panes -join ' | ')"
     Check 'only one copy runs' (@(Get-Process ghostpane).Count -eq 1)
     Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
   }

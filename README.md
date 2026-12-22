@@ -138,8 +138,7 @@ left Shift on European layouts, the comma key on US ones.
 Ghostpane looks for a new release on GitHub shortly after it starts and then once a
 day, and tells you when there is one. Nothing is downloaded until you choose *Update* in
 the tray menu or run `ghostctl update`. The installer runs only if its SHA-256 matches
-the one published with the release, and Ghostpane then restarts. Windows stay where they are, but the
-panes are cleared. Set `update_check = false` to turn the daily check off.
+the one published with the release, and Ghostpane then restarts with the same panes. Set `update_check = false` to turn the daily check off.
 
 A copy you built yourself does not replace itself; it opens the releases page instead.
 
@@ -160,7 +159,7 @@ that something else ended Ghostpane.
 - Programs running as administrator can't be moved, and shortcuts don't work while one
   has the focus, unless Ghostpane runs as administrator too.
 - Programs with a minimum size can stick out of a small pane.
-- The panes are not kept when you close Ghostpane, only after a crash.
+- The panes are not kept when you close Ghostpane, only after a crash or an update.
 
 ## Releases
 

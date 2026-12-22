@@ -404,16 +404,25 @@ fn main() {
         let mut app = App::new(hwnd, overlay::Overlay::new(instance), gap);
         app.set_modifiers(modifiers);
         APP.set(Some(app));
-        if let Some(old) = saved::take() {
-            if try_app(|a| a.recover(&old)) == Some(true) {
-                crash::note("panes restored", 0);
-                let text = "Ghostpane did not close properly last time. Your panes are back.";
-                tray::notify(hwnd, "Panes restored", text);
-            }
+        let recovered = saved::take().is_some_and(|old| {
+            try_app(|a| a.recover(&old)) == Some(true)
+        });
+        if recovered {
+            crash::note("panes restored", 0);
         }
         hooks::start(hwnd);
-        if std::env::args().any(|a| a == UPDATED) {
-            tray::notify(hwnd, "Ghostpane", &format!("Updated to {}.", update::VERSION));
+        let updated = std::env::args().any(|a| a == UPDATED);
+        let mut news = Vec::new();
+        if updated {
+            news.push(format!("Updated to {}.", update::VERSION));
+        }
+        if recovered {
+            news.push("Your panes are back, with the windows that are still open.".into());
+        }
+        if !news.is_empty() {
+            tray::notify(hwnd, "Ghostpane", &news.join(" "));
+        }
+        if updated {
             update::clean_up();
         }
 

@@ -60,10 +60,29 @@ begin
       Sleep(500);
 end;
 
-{ An upgrade can't replace the programs while they run. }
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+{ Where a running Ghostpane keeps its panes; see src/app/saved.rs. }
+function LayoutFile: String;
 begin
+  Result := GetEnv('GHOSTPANE_DATA');
+  if Result = '' then Result := ExpandConstant('{localappdata}\Ghostpane');
+  Result := Result + '\layout.json';
+end;
+
+{ An upgrade can't replace the programs while they run. Closing Ghostpane forgets its
+  panes, so put them back for the new version to pick up. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Layout: AnsiString;
+  Saved: Boolean;
+  I: Integer;
+begin
+  Saved := LoadStringFromFile(LayoutFile, Layout);
   Quit;
+  if Saved then begin
+    for I := 1 to 30 do
+      if FileExists(LayoutFile) then Sleep(100);
+    if not FileExists(LayoutFile) then SaveStringToFile(LayoutFile, Layout, False);
+  end;
   Result := '';
 end;
 
