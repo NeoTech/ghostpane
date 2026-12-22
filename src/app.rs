@@ -1,9 +1,10 @@
 //! What the shortcuts and drags do: ties the pane trees to real windows.
 
 use crate::config::{Action, ACTIONS};
+use crate::desktop::{self, Id};
 use crate::overlay::{Overlay, Shape};
 use crate::tree::{neighbor, Axis, Dir, PaneId, Rect, Tree, MIN_PANE};
-use crate::{tray, win, TIMER_DRAG, TIMER_HIDE, TIMER_SETTLE};
+use crate::{tray, win, TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SETTLE};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
@@ -11,6 +12,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const FLASH_MS: u32 = 1800;
 const RESIZE_STEP: i32 = 40;
+/// Longer than the animation between desktops.
+const DESKTOP_MS: u32 = 700;
 
 struct Monitor {
     name: String,
@@ -25,6 +28,14 @@ struct Docked {
     hwnd: HWND,
     /// Where the window was before docking.
     before: WINDOWPLACEMENT,
+}
+
+/// The panes of a desktop that is not showing.
+struct Away {
+    monitors: Vec<Monitor>,
+    docked: HashMap<PaneId, Docked>,
+    active: PaneId,
+    zoomed: Option<PaneId>,
 }
 
 struct Drag {
@@ -54,6 +65,12 @@ fn help() -> String {
 pub struct App {
     hwnd: HWND,
     gap: i32,
+    /// The desktop on screen, which `monitors` to `zoomed` belong to. None while
+    /// there has only been one.
+    desktop: Option<Id>,
+    away: HashMap<Id, Away>,
+    /// The window on its way to the next desktop, and the direction.
+    crossing: Option<(HWND, Dir)>,
     monitors: Vec<Monitor>,
     next_id: PaneId,
     docked: HashMap<PaneId, Docked>,
@@ -70,6 +87,9 @@ impl App {
         let mut app = Self {
             hwnd,
             gap,
+            desktop: desktop::current(),
+            away: HashMap::new(),
+            crossing: None,
             monitors: Vec::new(),
             next_id: 1,
             docked: HashMap::new(),
@@ -86,6 +106,102 @@ impl App {
     pub fn set_gap(&mut self, gap: i32) {
         self.gap = gap;
         self.refresh_monitors();
+    }
+
+    /// Brings in the panes of the desktop that is showing now. Cheap when nothing
+    /// changed, so it runs before anything that depends on it.
+    fn sync_desktop(&mut self) {
+        let Some(now) = desktop::current() else { return };
+        if self.desktop == Some(now) {
+            return;
+        }
+        let known = desktop::all();
+        // The first ID appears with the second desktop. What we had until then
+        // belongs to the original one, which is the leftmost.
+        let was = self.desktop.or(known.first().copied()).unwrap_or(now);
+        self.desktop = Some(now);
+        if was == now {
+            return;
+        }
+        self.stop_drag();
+        let left = Away {
+            monitors: std::mem::take(&mut self.monitors),
+            docked: std::mem::take(&mut self.docked),
+            active: self.active,
+            zoomed: self.zoomed.take(),
+        };
+        self.away.insert(was, left);
+        // Windows moves the windows of a closed desktop to its neighbor. They are
+        // simply not docked any more.
+        self.away.retain(|id, _| known.is_empty() || known.contains(id));
+        if let Some(here) = self.away.remove(&now) {
+            self.monitors = here.monitors;
+            self.docked = here.docked;
+            self.active = here.active;
+            self.zoomed = here.zoomed;
+        }
+        self.refresh_monitors();
+        self.timer(TIMER_DESKTOP, DESKTOP_MS);
+    }
+
+    /// Empties the panes of windows that were moved to another desktop.
+    fn drop_moved(&mut self) {
+        self.docked.retain(|_, d| !win::on_other_desktop(d.hwnd));
+        if self.zoomed.is_some_and(|pane| !self.docked.contains_key(&pane)) {
+            self.zoomed = None;
+        }
+    }
+
+    /// Takes a window out of whatever pane it is in, on any desktop.
+    fn undock(&mut self, hwnd: HWND) -> Option<Docked> {
+        if let Some(pane) = self.pane_of(hwnd) {
+            if self.zoomed == Some(pane) {
+                self.zoomed = None;
+            }
+            return self.docked.remove(&pane);
+        }
+        self.away.values_mut().find_map(|a| {
+            let pane = a.docked.iter().find(|(_, d)| d.hwnd == hwnd).map(|(&id, _)| id)?;
+            a.zoomed = a.zoomed.filter(|z| *z != pane);
+            a.docked.remove(&pane)
+        })
+    }
+
+    /// Finishes moving a window to the next desktop.
+    pub fn crossed(&mut self) {
+        let (Some((hwnd, dir)), Some(result)) = (self.crossing.take(), desktop::crossing_result())
+        else {
+            return;
+        };
+        match result {
+            Ok(None) => return, // No desktop on that side.
+            Err(e) => {
+                let text = format!(
+                    "{e}. This version of Windows may work differently. Panes keep working, \
+                     and Task View (Win+Tab) can still move windows."
+                );
+                tray::notify(self.hwnd, "Could not move the window to the next desktop", &text);
+                return;
+            }
+            Ok(Some(_)) => {}
+        }
+        let moved = self.undock(hwnd);
+        self.sync_desktop();
+        if let Some(moved) = moved {
+            // The empty pane nearest to the side it came in from.
+            let empty = self.panes().into_iter().filter(|(id, _)| !self.docked.contains_key(id));
+            let entry = empty.min_by_key(|(_, r)| (if dir == Dir::Left { -r.r } else { r.l }, r.t));
+            if let Some((pane, _)) = entry {
+                self.docked.insert(pane, moved);
+                self.active = pane;
+                self.zoomed = None;
+                self.apply();
+            } else {
+                win::restore(hwnd, &moved.before);
+            }
+        }
+        win::focus(hwnd);
+        self.flash();
     }
 
     /// Picks up monitors that came, went or changed size.
@@ -174,6 +290,10 @@ impl App {
         match id {
             TIMER_SETTLE if self.drag.is_none() => self.place_all(),
             TIMER_HIDE if self.drag.is_none() => self.overlay.hide(),
+            TIMER_DESKTOP if self.drag.is_none() => {
+                self.sync_desktop();
+                self.drop_moved();
+            }
             TIMER_DRAG => self.drag_tick(),
             _ => {}
         }
@@ -208,7 +328,8 @@ impl App {
                     self.docked.insert(from, o);
                 }
             } else {
-                let before = win::placement(hwnd);
+                // It may still count as docked on the desktop it was moved from.
+                let before = self.undock(hwnd).map_or_else(|| win::placement(hwnd), |d| d.before);
                 self.docked.insert(pane, Docked { hwnd, before });
                 let allowed = self.target(pane).is_some_and(|r| win::place(hwnd, r));
                 if !allowed {
@@ -272,6 +393,7 @@ impl App {
 
     /// Runs one ghostctl command and returns its output or an error.
     pub fn command(&mut self, args: &[&str]) -> Result<String, String> {
+        self.sync_desktop();
         let (mut window, mut pane) = (None, None);
         let mut options = args[1..].iter();
         while let Some(option) = options.next() {
@@ -353,6 +475,7 @@ impl App {
     }
 
     pub fn act(&mut self, action: Action) {
+        self.sync_desktop();
         if self.drag.is_some() {
             return;
         }
@@ -361,9 +484,12 @@ impl App {
             Action::Dock => self.dock_focused(),
             Action::Move(dir) => match self.current_window() {
                 Some(from) => {
+                    let hwnd = self.docked[&from].hwnd;
                     if let Some(to) = neighbor(&self.panes(), from, dir) {
-                        let hwnd = self.docked[&from].hwnd;
                         self.dock(hwnd, to);
+                    } else if matches!(dir, Dir::Left | Dir::Right) && self.crossing.is_none() {
+                        self.crossing = Some((hwnd, dir));
+                        desktop::start_crossing(self.hwnd, hwnd, dir);
                     }
                 }
                 None => self.dock_focused(),
@@ -470,10 +596,12 @@ impl App {
         self.dock(hwnd, pane);
     }
 
-    /// Releases every window to its old position and goes back to one pane.
+    /// Releases every window, on every desktop, to its old position and goes back to
+    /// one pane.
     pub fn reset(&mut self) {
         self.zoomed = None;
-        for (_, d) in self.docked.drain() {
+        let away = self.away.drain().flat_map(|(_, a)| a.docked);
+        for (_, d) in self.docked.drain().chain(away) {
             win::restore(d.hwnd, &d.before);
         }
         self.monitors.clear();
@@ -482,6 +610,9 @@ impl App {
     }
 
     pub fn on_event(&mut self, event: u32, hwnd: HWND) {
+        if matches!(event, EVENT_SYSTEM_FOREGROUND | EVENT_SYSTEM_MOVESIZESTART) {
+            self.sync_desktop();
+        }
         let pane = self.pane_of(hwnd);
         match event {
             EVENT_SYSTEM_FOREGROUND => {
@@ -500,6 +631,8 @@ impl App {
                 }
             }
             EVENT_SYSTEM_MOVESIZEEND => self.drag_end(hwnd),
+            // Either the desktop changed or the window was moved to another one.
+            EVENT_OBJECT_CLOAKED if pane.is_some() => self.timer(TIMER_DESKTOP, DESKTOP_MS),
             EVENT_SYSTEM_MINIMIZEEND if pane.is_some() => self.apply(),
             EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE => {
                 if self.drag.as_ref().is_some_and(|d| d.hwnd == hwnd) {
@@ -507,12 +640,7 @@ impl App {
                 }
                 // A closed window leaves its pane empty. It may still exist
                 // (closed to the tray), but it is not ours to move any more.
-                if let Some(pane) = pane {
-                    self.docked.remove(&pane);
-                    if self.zoomed == Some(pane) {
-                        self.zoomed = None;
-                    }
-                }
+                self.undock(hwnd);
             }
             _ => {}
         }

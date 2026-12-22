@@ -32,7 +32,7 @@ line), need nothing else installed.
 | --- | --- |
 | Win+Shift+< | Split with a vertical divider |
 | Win+Shift+- | Split with a horizontal divider |
-| Win+Shift+arrows | Move the window to the next pane, swapping with what is there |
+| Win+Shift+arrows | Move the window to the next pane, swapping with what is there; left and right go on to the next desktop |
 | Win+Alt+arrows | Go to the next pane, empty ones included |
 | Win+Ctrl+Shift+arrows | Push the divider |
 | Win+Shift+Enter | Dock the focused window |
@@ -53,6 +53,20 @@ line), need nothing else installed.
 
 These replace a few Windows shortcuts while Ghostpane runs, such as Win+Shift+arrows
 (move to another monitor) and Win+Alt+up/down (snap to top/bottom).
+
+## Virtual desktops
+
+Every virtual desktop has its own panes, much like the windows in tmux. Switch as
+usual with Win+Ctrl+left/right or Task View (Win+Tab).
+
+Win+Shift+right in the rightmost pane takes the window along to the next desktop, and
+Win+Shift+left in the leftmost one to the previous. With several monitors, the next
+monitor comes first. The window lands in an empty pane, or stays undocked if there is
+none. Past the last desktop nothing happens.
+
+Windows has no official way to do that last part, so Ghostpane uses an interface meant
+for Explorer. If a Windows update changes it, Ghostpane says so and leaves the window
+where it is; everything else keeps working.
 
 ## Settings
 
@@ -87,7 +101,6 @@ A copy you built yourself does not replace itself; it opens the releases page in
 - Programs running as administrator can't be moved, and shortcuts don't work while one
   has the focus, unless Ghostpane runs as administrator too.
 - Programs with a minimum size can stick out of a small pane.
-- There is one set of panes per monitor, shared by all virtual desktops.
 - The layout is not saved between runs.
 
 ## Releases
@@ -101,6 +114,7 @@ by hand builds the installer without publishing it.
     cargo test                                              # geometry and settings
     powershell -ExecutionPolicy Bypass -File tests\cli.ps1    # panes, through ghostctl
     powershell -ExecutionPolicy Bypass -File tests\smoke.ps1  # real keys and mouse: hands off
+    powershell -ExecutionPolicy Bypass -File tests\desktops.ps1 # virtual desktops: hands off
     powershell -ExecutionPolicy Bypass -File tests\update.ps1 # updates, from a fake GitHub
 
 ## License

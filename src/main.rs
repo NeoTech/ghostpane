@@ -8,6 +8,7 @@
 
 mod app;
 mod config;
+mod desktop;
 mod help;
 mod hooks;
 mod icon;
@@ -38,6 +39,7 @@ pub const MSG_EVENT: u32 = WM_APP + 3;
 pub const MSG_HOOK_FAILED: u32 = WM_APP + 4;
 pub const MSG_SHORTCUTS: u32 = WM_APP + 5;
 pub const MSG_UPDATE: u32 = WM_APP + 6;
+pub const MSG_CROSSED: u32 = WM_APP + 7;
 
 pub const TIMER_SETTLE: usize = 1;
 pub const TIMER_HIDE: usize = 2;
@@ -53,6 +55,7 @@ pub const BACKGROUND: &str = "--background";
 
 const TIMER_DISPLAY: usize = 4;
 const TIMER_UPDATE: usize = 5;
+pub const TIMER_DESKTOP: usize = 6;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -222,6 +225,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     match msg {
         MSG_ACTION => with_app(|a| a.act(ACTIONS[w].1)),
         MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
+        MSG_CROSSED => with_app(App::crossed),
         MSG_UPDATE => update_news(hwnd, w != 0),
         MSG_SHORTCUTS => show_shortcuts(),
         MSG_TRAY => match l as u32 {

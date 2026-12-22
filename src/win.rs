@@ -107,6 +107,18 @@ pub fn restore(hwnd: HWND, saved: &WINDOWPLACEMENT) {
     unsafe { SetWindowPlacement(hwnd, &p) };
 }
 
+fn cloaked(hwnd: HWND) -> u32 {
+    let mut value = 0u32;
+    unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, &mut value as *mut _ as _, 4) };
+    value
+}
+
+/// Whether Explorer hides this window because it is on another virtual desktop.
+/// Not known for minimized windows, which some programs cloak anyway.
+pub fn on_other_desktop(hwnd: HWND) -> bool {
+    !is_minimized(hwnd) && cloaked(hwnd) & DWM_CLOAKED_SHELL != 0
+}
+
 /// Whether this is an ordinary top-level program window.
 pub fn dockable(hwnd: HWND) -> bool {
     unsafe {
@@ -118,9 +130,7 @@ pub fn dockable(hwnd: HWND) -> bool {
         {
             return false;
         }
-        let mut cloaked = 0u32;
-        DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED as _, &mut cloaked as *mut _ as _, 4);
-        if cloaked != 0 {
+        if cloaked(hwnd) != 0 {
             return false;
         }
         let mut buf = [0u16; 128];
