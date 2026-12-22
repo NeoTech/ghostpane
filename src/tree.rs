@@ -179,6 +179,28 @@ impl Tree {
         Self { root: Node::Leaf(id) }
     }
 
+    /// Puts trees next to or below each other, sized by their weights.
+    pub fn join(axis: Axis, parts: Vec<(u32, Tree)>) -> Self {
+        let mut total: u32 = parts.iter().map(|p| p.0).sum();
+        let mut parts = parts.into_iter();
+        let mut done = Vec::new();
+        let last = loop {
+            let (weight, tree) = parts.next().expect("join needs at least one tree");
+            if parts.len() == 0 {
+                break tree.root;
+            }
+            done.push((weight as f64 / total as f64, tree.root));
+            total -= weight;
+        };
+        let root = done.into_iter().rev().fold(last, |rest, (ratio, first)| Node::Split {
+            axis,
+            ratio,
+            a: Box::new(first),
+            b: Box::new(rest),
+        });
+        Self { root }
+    }
+
     pub fn contains(&self, id: PaneId) -> bool {
         self.root.contains(id)
     }

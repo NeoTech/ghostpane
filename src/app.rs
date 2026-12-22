@@ -1,19 +1,31 @@
 //! What the shortcuts and drags do: ties the pane trees to real windows.
 
+use crate::arranger::Mode;
 use crate::config::{Action, ACTIONS};
-use crate::desktop::{self, Id};
+use crate::desktop::{self, Id, Task};
 use crate::overlay::{Overlay, Shape};
+use crate::pattern::{self, Pattern, MAX_COLUMNS, MAX_ROWS, PRESETS};
+use crate::tabs::Strip;
 use crate::tree::{neighbor, Axis, Dir, PaneId, Rect, Tree, MIN_PANE};
-use crate::{tray, win, TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SETTLE};
+use crate::{tray, win};
+use crate::{TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SETTLE, TIMER_TABS};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const FLASH_MS: u32 = 1800;
 const RESIZE_STEP: i32 = 40;
 /// Longer than the animation between desktops.
 const DESKTOP_MS: u32 = 700;
+
+const TAB_TICK_MS: u32 = 100;
+const TAB_REST_TICKS: i32 = 3;
+const TAB_LEAVE_TICKS: i32 = 3;
+/// How long the strip stays after switching tabs with the keyboard.
+const TAB_SHOW_TICKS: i32 = 12;
+/// How far below a pane's top edge the mouse may be, in pixels.
+const TAB_EDGE: i32 = 6;
 
 struct Monitor {
     name: String,
@@ -30,10 +42,62 @@ struct Docked {
     before: WINDOWPLACEMENT,
 }
 
+/// The windows in one pane, on top of each other. Never empty.
+struct Stack {
+    tabs: Vec<Docked>,
+    /// The one on top.
+    front: usize,
+}
+
+impl Stack {
+    fn new(window: Docked) -> Self {
+        Self { tabs: vec![window], front: 0 }
+    }
+
+    fn front(&self) -> HWND {
+        self.tabs[self.front].hwnd
+    }
+
+    fn position(&self, hwnd: HWND) -> Option<usize> {
+        self.tabs.iter().position(|d| d.hwnd == hwnd)
+    }
+
+    fn add(&mut self, window: Docked) {
+        self.tabs.push(window);
+        self.front = self.tabs.len() - 1;
+    }
+}
+
+type Stacks = HashMap<PaneId, Stack>;
+
+/// Takes a window out of its pane, and says which pane that was.
+fn take(stacks: &mut Stacks, hwnd: HWND) -> Option<(PaneId, Docked)> {
+    let (&pane, stack) = stacks.iter_mut().find(|(_, s)| s.position(hwnd).is_some())?;
+    let at = stack.position(hwnd)?;
+    let window = stack.tabs.remove(at);
+    if stack.tabs.is_empty() {
+        stacks.remove(&pane);
+    } else if at < stack.front {
+        stack.front -= 1;
+    } else if at == stack.front {
+        // Whichever was right below it is what the user sees now.
+        let top = win::all_dockable().into_iter().find_map(|h| stack.position(h));
+        stack.front = top.unwrap_or(0);
+    }
+    Some((pane, window))
+}
+
+/// What to do when Explorer has finished.
+enum Job {
+    Cross(HWND, Dir),
+    Spread(Pattern, Vec<Docked>),
+    Collect(Pattern, String),
+}
+
 /// The panes of a desktop that is not showing.
 struct Away {
     monitors: Vec<Monitor>,
-    docked: HashMap<PaneId, Docked>,
+    docked: Stacks,
     active: PaneId,
     zoomed: Option<PaneId>,
 }
@@ -50,10 +114,20 @@ fn help() -> String {
          Commands use the focused window unless --window names one.\n\
          --pane says where dock should put it.\n\n",
     );
+    let presets: Vec<&str> = PRESETS.iter().map(|p| p.0).collect();
     for (name, _, _, about) in ACTIONS {
         s += &format!("  {name:<18}{about}\n");
     }
-    s + "  list              List panes: id, flags (* active, Z zoomed), rectangle, window\n  \
+    s += "\n  arrange           Arrange this desktop's windows; extra ones become tabs\n  \
+          spread            One window per pane; the rest go to new desktops\n  \
+          collect           Bring the windows of every desktop here\n";
+    s += &format!(
+        "      --pattern     1x1 to {MAX_COLUMNS}x{MAX_ROWS}, or {}\n      \
+         --window      Only windows with this in their title\n\n",
+        presets.join(", ")
+    );
+    s + "  list              List panes: id, flags (* active, Z zoomed, + behind), rectangle,\n                    \
+         window\n  \
          windows           List the windows that can be docked\n  \
          reset             Release all windows and clear the panes\n  \
          reload            Reload the settings\n  \
@@ -69,17 +143,20 @@ pub struct App {
     /// there has only been one.
     desktop: Option<Id>,
     away: HashMap<Id, Away>,
-    /// The window on its way to the next desktop, and the direction.
-    crossing: Option<(HWND, Dir)>,
+    job: Option<Job>,
     monitors: Vec<Monitor>,
     next_id: PaneId,
-    docked: HashMap<PaneId, Docked>,
+    docked: Stacks,
     active: PaneId,
     zoomed: Option<PaneId>,
     drag: Option<Drag>,
     /// The window a ghostctl command names, standing in for the focused one.
     named: Option<HWND>,
     overlay: Overlay,
+    strip: Strip,
+    /// Ticks that the mouse has been resting at the top of a pane, or away from the strip.
+    hover: i32,
+    watching_tabs: bool,
 }
 
 impl App {
@@ -89,7 +166,7 @@ impl App {
             gap,
             desktop: desktop::current(),
             away: HashMap::new(),
-            crossing: None,
+            job: None,
             monitors: Vec::new(),
             next_id: 1,
             docked: HashMap::new(),
@@ -98,6 +175,9 @@ impl App {
             drag: None,
             named: None,
             overlay,
+            strip: Strip::new(hwnd),
+            hover: 0,
+            watching_tabs: false,
         };
         app.refresh_monitors();
         app
@@ -124,6 +204,7 @@ impl App {
             return;
         }
         self.stop_drag();
+        self.strip.hide();
         let left = Away {
             monitors: std::mem::take(&mut self.monitors),
             docked: std::mem::take(&mut self.docked),
@@ -144,55 +225,82 @@ impl App {
         self.timer(TIMER_DESKTOP, DESKTOP_MS);
     }
 
-    /// Empties the panes of windows that were moved to another desktop.
+    /// Lets go of windows that were moved to another desktop.
     fn drop_moved(&mut self) {
-        self.docked.retain(|_, d| !win::on_other_desktop(d.hwnd));
-        if self.zoomed.is_some_and(|pane| !self.docked.contains_key(&pane)) {
-            self.zoomed = None;
+        let docked = self.docked.values().flat_map(|s| &s.tabs).map(|d| d.hwnd);
+        let gone: Vec<HWND> = docked.filter(|&h| win::on_other_desktop(h)).collect();
+        for hwnd in gone {
+            self.undock(hwnd);
         }
     }
 
     /// Takes a window out of whatever pane it is in, on any desktop.
     fn undock(&mut self, hwnd: HWND) -> Option<Docked> {
-        if let Some(pane) = self.pane_of(hwnd) {
-            if self.zoomed == Some(pane) {
-                self.zoomed = None;
-            }
-            return self.docked.remove(&pane);
+        if let Some((pane, window)) = take(&mut self.docked, hwnd) {
+            self.zoomed = self.zoomed.filter(|z| *z != pane);
+            return Some(window);
         }
         self.away.values_mut().find_map(|a| {
-            let pane = a.docked.iter().find(|(_, d)| d.hwnd == hwnd).map(|(&id, _)| id)?;
+            let (pane, window) = take(&mut a.docked, hwnd)?;
             a.zoomed = a.zoomed.filter(|z| *z != pane);
-            a.docked.remove(&pane)
+            Some(window)
         })
     }
 
-    /// Finishes moving a window to the next desktop.
-    pub fn crossed(&mut self) {
-        let (Some((hwnd, dir)), Some(result)) = (self.crossing.take(), desktop::crossing_result())
-        else {
-            return;
-        };
-        match result {
-            Ok(None) => return, // No desktop on that side.
-            Err(e) => {
-                let text = format!(
-                    "{e}. This version of Windows may work differently. Panes keep working, \
-                     and Task View (Win+Tab) can still move windows."
-                );
-                tray::notify(self.hwnd, "Could not move the window to the next desktop", &text);
-                return;
-            }
-            Ok(Some(_)) => {}
-        }
-        let moved = self.undock(hwnd);
+    /// Undocks a window, or prepares a floating one, to be docked somewhere.
+    fn pick_up(&mut self, hwnd: HWND) -> Docked {
+        self.undock(hwnd).unwrap_or_else(|| Docked { hwnd, before: win::placement(hwnd) })
+    }
+
+    /// Goes on after desktop::start.
+    pub fn desktop_done(&mut self) {
+        let (Some(job), Some(outcome)) = (self.job.take(), desktop::outcome()) else { return };
         self.sync_desktop();
-        if let Some(moved) = moved {
+        if let Some(e) = &outcome.error {
+            let text = format!(
+                "{e}. This version of Windows may work differently. Panes keep working, \
+                 and Task View (Win+Tab) can still move windows."
+            );
+            tray::notify(self.hwnd, "Could not move windows between desktops", &text);
+        }
+        match job {
+            Job::Cross(hwnd, dir) if outcome.crossed => self.arrive(hwnd, dir),
+            Job::Cross(..) => {}
+            Job::Spread(pattern, mut rest) => {
+                for (id, windows) in outcome.spread {
+                    let here = |d: &mut Docked| windows.contains(&(d.hwnd as isize));
+                    let group: Vec<Docked> = rest.extract_if(.., here).collect();
+                    if self.desktop == Some(id) {
+                        self.lay_out(pattern, group, true);
+                    } else {
+                        self.lay_out_away(id, pattern, group);
+                    }
+                }
+                self.flash();
+            }
+            Job::Collect(pattern, filter) => {
+                let mut windows = self.arrangeable(&filter);
+                // Those that just came may still count as hidden for a moment.
+                for hwnd in outcome.collected.into_iter().map(|h| h as HWND) {
+                    if !windows.contains(&hwnd) {
+                        windows.push(hwnd);
+                    }
+                }
+                let windows = windows.into_iter().map(|h| self.pick_up(h)).collect();
+                self.lay_out(pattern, windows, false);
+                self.flash();
+            }
+        }
+    }
+
+    /// Docks a window that was taken along to this desktop.
+    fn arrive(&mut self, hwnd: HWND, dir: Dir) {
+        if let Some(moved) = self.undock(hwnd) {
             // The empty pane nearest to the side it came in from.
             let empty = self.panes().into_iter().filter(|(id, _)| !self.docked.contains_key(id));
             let entry = empty.min_by_key(|(_, r)| (if dir == Dir::Left { -r.r } else { r.l }, r.t));
             if let Some((pane, _)) = entry {
-                self.docked.insert(pane, moved);
+                self.docked.insert(pane, Stack::new(moved));
                 self.active = pane;
                 self.zoomed = None;
                 self.apply();
@@ -202,6 +310,141 @@ impl App {
         }
         win::focus(hwnd);
         self.flash();
+    }
+
+    /// The windows on this desktop that arranging works on, frontmost first: all, or
+    /// those with `filter` in their title.
+    pub fn arrangeable(&self, filter: &str) -> Vec<HWND> {
+        let mut windows = win::all_dockable();
+        windows.retain(|&h| win::matches(h, filter) && win::arrangeable(h));
+        windows
+    }
+
+    /// Arranges many windows at once; see `Mode`.
+    pub fn arrange(&mut self, mode: Mode, pattern: Pattern, filter: &str) -> Result<(), String> {
+        self.sync_desktop();
+        if self.job.is_some() || self.drag.is_some() {
+            return Err("Ghostpane is still moving windows, try again in a moment".into());
+        }
+        if mode == Mode::Collect {
+            self.job = Some(Job::Collect(pattern, filter.into()));
+            desktop::start(self.hwnd, Task::Collect(filter.into()));
+            return Ok(());
+        }
+        let windows = self.arrangeable(filter);
+        let mut windows: Vec<Docked> = windows.into_iter().map(|h| self.pick_up(h)).collect();
+        if mode == Mode::Spread {
+            let room = pattern.panes() * self.monitors.iter().filter(|m| m.present).count();
+            let rest = windows.split_off(room.min(windows.len()));
+            if !rest.is_empty() {
+                let group = |g: &[Docked]| g.iter().map(|d| d.hwnd as isize).collect();
+                desktop::start(self.hwnd, Task::Spread(rest.chunks(room).map(group).collect()));
+                self.job = Some(Job::Spread(pattern, rest));
+            }
+        }
+        self.lay_out(pattern, windows, mode == Mode::Spread);
+        self.flash();
+        Ok(())
+    }
+
+    /// Replaces the panes of this desktop and docks these windows, frontmost first.
+    /// Unless `anywhere`, each stays on its monitor.
+    fn lay_out(&mut self, pattern: Pattern, windows: Vec<Docked>, anywhere: bool) {
+        let next = &mut self.next_id;
+        for m in self.monitors.iter_mut().filter(|m| m.present) {
+            m.tree = pattern.tree(&mut || {
+                *next += 1;
+                *next - 1
+            });
+        }
+        self.zoomed = None;
+        let first = windows.first().map(|d| d.hwnd);
+        self.docked = fill(&self.monitors, windows, anywhere);
+        self.active = first.and_then(|h| self.pane_of(h)).unwrap_or(self.panes()[0].0);
+        self.apply();
+    }
+
+    /// The same for a desktop that is not showing.
+    fn lay_out_away(&mut self, id: Id, pattern: Pattern, windows: Vec<Docked>) {
+        let present = self.monitors.iter().filter(|m| m.present);
+        let monitors: Vec<_> = present.map(|m| (m.name.clone(), m.area)).collect();
+        let next = &mut self.next_id;
+        let monitors: Vec<_> = monitors
+            .into_iter()
+            .map(|(name, area)| {
+                let tree = pattern.tree(&mut || {
+                    *next += 1;
+                    *next - 1
+                });
+                Monitor { name, area, present: true, tree }
+            })
+            .collect();
+        let docked = fill(&monitors, windows, true);
+        let by = self.gap - self.gap / 2;
+        for (pane, rect) in monitors.iter().flat_map(|m| m.tree.layout(m.area)) {
+            for d in docked.get(&pane).iter().flat_map(|s| &s.tabs) {
+                win::place(d.hwnd, rect.inset(by));
+            }
+        }
+        // `active` is corrected when the desktop comes up.
+        self.away.insert(id, Away { monitors, docked, active: 0, zoomed: None });
+    }
+
+    /// Starts or keeps watching for the mouse if any pane has several windows.
+    fn watch_tabs(&mut self) {
+        if !self.watching_tabs && self.docked.values().any(|s| s.tabs.len() > 1) {
+            self.watching_tabs = true;
+            self.timer(TIMER_TABS, TAB_TICK_MS);
+        }
+    }
+
+    fn show_tabs(&mut self, pane: PaneId) {
+        let (Some(stack), Some(rect)) = (self.docked.get(&pane), self.target(pane)) else { return };
+        let item = |d: &Docked| (d.hwnd as isize, win::title(d.hwnd));
+        let items = stack.tabs.iter().map(item).collect();
+        self.strip.show(pane, rect, items, stack.front);
+    }
+
+    /// Shows the tab strip when the mouse rests at the top edge of a pane with several
+    /// windows, and hides it once the mouse has left.
+    fn tab_tick(&mut self) {
+        if !self.docked.values().any(|s| s.tabs.len() > 1) {
+            self.strip.hide();
+            self.watching_tabs = false;
+            unsafe { KillTimer(self.hwnd, TIMER_TABS) };
+            return;
+        }
+        if self.drag.is_some() {
+            return self.strip.hide();
+        }
+        let mouse = win::cursor();
+        // The gap above the pane counts too: at the top of the screen that is where
+        // the mouse stops.
+        let edge = |r: Rect| Rect::new(r.l, r.t - self.gap.max(1), r.r, r.t + TAB_EDGE);
+        if let Some((pane, strip)) = self.strip.shown() {
+            let several = self.docked.get(&pane).is_some_and(|s| s.tabs.len() > 1);
+            let near = strip.inset(-TAB_EDGE).contains(mouse)
+                || self.target(pane).is_some_and(|r| edge(r).contains(mouse));
+            self.hover = if near { self.hover.min(0) } else { self.hover + 1 };
+            if !several || self.hover >= TAB_LEAVE_TICKS {
+                self.strip.hide();
+                self.hover = 0;
+            } else {
+                self.show_tabs(pane);
+            }
+            return;
+        }
+        let over = self.docked.iter().find_map(|(&pane, stack)| {
+            let r = self.target(pane).filter(|r| edge(*r).contains(mouse))?;
+            // Not when something else covers the pane.
+            let window = win::at((mouse.0, r.t + TAB_EDGE));
+            (stack.tabs.len() > 1 && stack.position(window).is_some()).then_some(pane)
+        });
+        self.hover = if over.is_some() && !win::key_down(VK_LBUTTON) { self.hover + 1 } else { 0 };
+        if let Some(pane) = over.filter(|_| self.hover >= TAB_REST_TICKS) {
+            self.hover = 0;
+            self.show_tabs(pane);
+        }
     }
 
     /// Picks up monitors that came, went or changed size.
@@ -241,7 +484,7 @@ impl App {
     }
 
     fn pane_of(&self, hwnd: HWND) -> Option<PaneId> {
-        self.docked.iter().find(|(_, d)| d.hwnd == hwnd).map(|(&id, _)| id)
+        self.docked.iter().find(|(_, s)| s.position(hwnd).is_some()).map(|(&id, _)| id)
     }
 
     fn pane_at(&self, point: (i32, i32)) -> Option<PaneId> {
@@ -264,9 +507,11 @@ impl App {
     }
 
     fn place_all(&mut self) {
-        for (&pane, d) in &self.docked {
+        for (&pane, stack) in &self.docked {
             if let Some(rect) = self.target(pane) {
-                win::place(d.hwnd, rect);
+                for d in &stack.tabs {
+                    win::place(d.hwnd, rect);
+                }
             }
         }
     }
@@ -276,6 +521,7 @@ impl App {
     /// scaling, changes a window's borders only after the first move.
     fn apply(&mut self) {
         self.place_all();
+        self.watch_tabs();
         self.timer(TIMER_SETTLE, 150);
     }
 
@@ -284,7 +530,7 @@ impl App {
     }
 
     pub fn on_timer(&mut self, id: usize) {
-        if id != TIMER_DRAG {
+        if id != TIMER_DRAG && id != TIMER_TABS {
             unsafe { KillTimer(self.hwnd, id) };
         }
         match id {
@@ -295,6 +541,7 @@ impl App {
                 self.drop_moved();
             }
             TIMER_DRAG => self.drag_tick(),
+            TIMER_TABS => self.tab_tick(),
             _ => {}
         }
     }
@@ -314,29 +561,28 @@ impl App {
         self.timer(TIMER_HIDE, FLASH_MS);
     }
 
-    /// Docks a window. A window already in the target pane trades places with one
-    /// coming from another pane, and is released when the newcomer was floating.
+    /// Docks a window on top of its new pane. One coming from another pane trades
+    /// places with the front window there; a floating one joins as a new tab.
     fn dock(&mut self, hwnd: HWND, pane: PaneId) -> bool {
         self.zoomed = None;
-        let from = self.pane_of(hwnd);
-        if from != Some(pane) {
-            let occupant = self.docked.remove(&pane);
-            if let Some(from) = from {
-                let moving = self.docked.remove(&from).unwrap();
-                self.docked.insert(pane, moving);
-                if let Some(o) = occupant {
-                    self.docked.insert(from, o);
-                }
-            } else {
-                // It may still count as docked on the desktop it was moved from.
-                let before = self.undock(hwnd).map_or_else(|| win::placement(hwnd), |d| d.before);
-                self.docked.insert(pane, Docked { hwnd, before });
-                let allowed = self.target(pane).is_some_and(|r| win::place(hwnd, r));
-                if !allowed {
-                    self.docked.remove(&pane);
-                    if let Some(o) = occupant {
-                        self.docked.insert(pane, o);
-                    }
+        match self.pane_of(hwnd) {
+            Some(from) if from == pane => {}
+            Some(from) if self.docked.contains_key(&pane) => {
+                let mut source = self.docked.remove(&from).unwrap();
+                let there = self.docked.get_mut(&pane).unwrap();
+                source.front = source.position(hwnd).unwrap();
+                std::mem::swap(&mut source.tabs[source.front], &mut there.tabs[there.front]);
+                // Above the other tabs there, but never over the window being moved.
+                win::raise(source.front(), Some(hwnd));
+                self.docked.insert(from, source);
+            }
+            Some(_) => {
+                let window = self.pick_up(hwnd);
+                self.docked.insert(pane, Stack::new(window));
+            }
+            None => {
+                let window = self.pick_up(hwnd); // Before moving it.
+                if !self.target(pane).is_some_and(|r| win::place(hwnd, r)) {
                     tray::notify(
                         self.hwnd,
                         "That window can't be docked",
@@ -345,21 +591,24 @@ impl App {
                     );
                     return false;
                 }
-                if let Some(o) = occupant {
-                    win::restore(o.hwnd, &o.before);
+                match self.docked.get_mut(&pane) {
+                    Some(stack) => stack.add(window),
+                    None => drop(self.docked.insert(pane, Stack::new(window))),
                 }
             }
         }
+        if let Some(stack) = self.docked.get_mut(&pane) {
+            stack.front = stack.position(hwnd).unwrap_or(stack.front);
+        }
+        win::raise(hwnd, None);
         self.active = pane;
         self.apply();
         true
     }
 
-    fn release(&mut self, pane: PaneId) {
-        if self.zoomed == Some(pane) {
-            self.zoomed = None;
-        }
-        if let Some(d) = self.docked.remove(&pane) {
+    /// Undocks a window and puts it back where it was.
+    fn release(&mut self, hwnd: HWND) {
+        if let Some(d) = self.undock(hwnd) {
             win::restore(d.hwnd, &d.before);
         }
     }
@@ -383,17 +632,42 @@ impl App {
         self.focused().and_then(|h| self.pane_of(h)).unwrap_or(self.active)
     }
 
-    /// The pane that window commands work on: the focused window's, if docked.
-    fn current_window(&self) -> Option<PaneId> {
+    /// The window that window commands work on: the focused one, if docked.
+    fn current_window(&self) -> Option<HWND> {
         match self.focused() {
-            Some(h) => self.pane_of(h),
-            None => self.docked.contains_key(&self.active).then_some(self.active),
+            Some(h) => self.pane_of(h).map(|_| h),
+            None => self.docked.get(&self.active).map(Stack::front),
         }
+    }
+
+    /// Runs `arrange`, `spread` or `collect` from ghostctl.
+    fn arrange_command(&mut self, mode: Mode, options: &[&str]) -> Result<String, String> {
+        let (mut filter, mut pattern) = ("", None);
+        for option in options.chunks(2) {
+            match *option {
+                ["--window", text] => filter = text,
+                ["--pattern", text] => {
+                    pattern = Some(Pattern::parse(text).ok_or(format!("unknown pattern {text}"))?);
+                }
+                _ => return Err(format!("unknown option or missing value: {}", option[0])),
+            }
+        }
+        let pattern = pattern.ok_or("needs --pattern, such as 3x2 or main-left")?;
+        self.arrange(mode, pattern, filter).map(|()| String::new())
     }
 
     /// Runs one ghostctl command and returns its output or an error.
     pub fn command(&mut self, args: &[&str]) -> Result<String, String> {
         self.sync_desktop();
+        let mode = match args[0] {
+            "arrange" => Some(Mode::Here),
+            "spread" => Some(Mode::Spread),
+            "collect" => Some(Mode::Collect),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            return self.arrange_command(mode, &args[1..]);
+        }
         let (mut window, mut pane) = (None, None);
         let mut options = args[1..].iter();
         while let Some(option) = options.next() {
@@ -454,9 +728,11 @@ impl App {
             .ok_or(format!("no window matches {text}"))
     }
 
-    /// One line per pane: id, flags, rectangle, window handle, title.
+    /// One line per window or empty pane: pane id, flags, rectangle, window handle,
+    /// title. A window behind another in its pane has the flag +.
     fn list(&self) -> String {
-        let lines = self.panes().into_iter().map(|(id, _)| {
+        let mut lines = Vec::new();
+        for (id, _) in self.panes() {
             let r = self.target(id).unwrap_or_default();
             let mut flags = String::new();
             if id == self.active {
@@ -465,13 +741,20 @@ impl App {
             if self.zoomed == Some(id) {
                 flags.push('Z');
             }
-            let window = match self.docked.get(&id) {
-                Some(d) => format!("{:#x}\t{}", d.hwnd as usize, win::title(d.hwnd)),
-                None => "-\t".into(),
+            let mut line = |more: &str, window: String| {
+                let (l, t, r, b) = (r.l, r.t, r.r, r.b);
+                lines.push(format!("{id}\t{flags}{more}\t{l},{t},{r},{b}\t{window}"));
             };
-            format!("{id}\t{flags}\t{},{},{},{}\t{window}", r.l, r.t, r.r, r.b)
-        });
-        lines.collect::<Vec<_>>().join("\n")
+            let Some(stack) = self.docked.get(&id) else {
+                line("", "-\t".into());
+                continue;
+            };
+            for (i, d) in stack.tabs.iter().enumerate() {
+                let behind = if i == stack.front { "" } else { "+" };
+                line(behind, format!("{:#x}\t{}", d.hwnd as usize, win::title(d.hwnd)));
+            }
+        }
+        lines.join("\n")
     }
 
     pub fn act(&mut self, action: Action) {
@@ -483,13 +766,13 @@ impl App {
             Action::Split(axis) => self.split(axis),
             Action::Dock => self.dock_focused(),
             Action::Move(dir) => match self.current_window() {
-                Some(from) => {
-                    let hwnd = self.docked[&from].hwnd;
+                Some(hwnd) => {
+                    let from = self.pane_of(hwnd).unwrap_or(self.active);
                     if let Some(to) = neighbor(&self.panes(), from, dir) {
                         self.dock(hwnd, to);
-                    } else if matches!(dir, Dir::Left | Dir::Right) && self.crossing.is_none() {
-                        self.crossing = Some((hwnd, dir));
-                        desktop::start_crossing(self.hwnd, hwnd, dir);
+                    } else if matches!(dir, Dir::Left | Dir::Right) && self.job.is_none() {
+                        self.job = Some(Job::Cross(hwnd, dir));
+                        desktop::start(self.hwnd, Task::Cross(hwnd as isize, dir));
                     }
                 }
                 None => self.dock_focused(),
@@ -500,8 +783,8 @@ impl App {
                     self.apply();
                 }
                 self.active = neighbor(&self.panes(), from, dir).unwrap_or(from);
-                if let Some(d) = self.docked.get(&self.active) {
-                    win::focus(d.hwnd);
+                if let Some(stack) = self.docked.get(&self.active) {
+                    win::focus(stack.front());
                 }
             }
             Action::Resize(dir) => {
@@ -514,15 +797,19 @@ impl App {
                 }
             }
             Action::Release => {
-                if let Some(pane) = self.current_window() {
-                    self.release(pane);
-                    self.active = pane;
+                if let Some(hwnd) = self.current_window() {
+                    self.active = self.pane_of(hwnd).unwrap_or(self.active);
+                    self.release(hwnd);
                     self.apply();
                 }
             }
             Action::ClosePane => {
                 let pane = self.current();
-                self.release(pane);
+                if let Some(stack) = self.docked.remove(&pane) {
+                    for d in stack.tabs {
+                        win::restore(d.hwnd, &d.before);
+                    }
+                }
                 self.zoomed = None;
                 self.active = pane;
                 if let Some(next) = self.monitor_of(pane).and_then(|m| m.tree.remove(pane)) {
@@ -531,7 +818,7 @@ impl App {
                 self.apply();
             }
             Action::Zoom => {
-                if let Some(pane) = self.current_window() {
+                if let Some(pane) = self.current_window().and_then(|h| self.pane_of(h)) {
                     let on = self.zoomed != Some(pane);
                     self.zoomed = on.then_some(pane);
                     self.active = pane;
@@ -542,7 +829,25 @@ impl App {
                     }
                 }
             }
+            Action::Tab(forward) => {
+                let pane = self.current();
+                if let Some(stack) = self.docked.get_mut(&pane).filter(|s| s.tabs.len() > 1) {
+                    let n = stack.tabs.len();
+                    stack.front = (stack.front + if forward { 1 } else { n - 1 }) % n;
+                    win::focus(stack.front());
+                    self.active = pane;
+                    self.strip.hide();
+                    self.show_tabs(pane);
+                    self.hover = -TAB_SHOW_TICKS;
+                    self.overlay.hide();
+                }
+                return;
+            }
             Action::Show => {}
+            Action::Arranger => {
+                unsafe { PostMessageW(self.hwnd, crate::MSG_ARRANGER, 0, 0) };
+                return;
+            }
             Action::Shortcuts => {
                 // Opened from the message loop, once we are out of here.
                 unsafe { PostMessageW(self.hwnd, crate::MSG_SHORTCUTS, 0, 0) };
@@ -582,7 +887,7 @@ impl App {
 
     /// Docks the focused window: in the selected pane if that is empty, else in
     /// the pane it is over if that is empty, else in the first empty pane, else
-    /// it replaces the window in the pane it is over.
+    /// as a tab in the pane it is over.
     fn dock_focused(&mut self) {
         let Some(hwnd) = self.focused().filter(|&h| self.pane_of(h).is_none()) else { return };
         let empty = |id: &PaneId| !self.docked.contains_key(id);
@@ -601,7 +906,7 @@ impl App {
     pub fn reset(&mut self) {
         self.zoomed = None;
         let away = self.away.drain().flat_map(|(_, a)| a.docked);
-        for (_, d) in self.docked.drain().chain(away) {
+        for d in self.docked.drain().chain(away).flat_map(|(_, s)| s.tabs) {
             win::restore(d.hwnd, &d.before);
         }
         self.monitors.clear();
@@ -617,6 +922,9 @@ impl App {
         match event {
             EVENT_SYSTEM_FOREGROUND => {
                 if let Some(pane) = pane {
+                    if let Some(stack) = self.docked.get_mut(&pane) {
+                        stack.front = stack.position(hwnd).unwrap_or(stack.front);
+                    }
                     if self.active != pane {
                         self.active = pane;
                         self.overlay.hide();
@@ -626,6 +934,7 @@ impl App {
             EVENT_SYSTEM_MOVESIZESTART => {
                 if let Some(start) = win::frame(hwnd).filter(|_| win::dockable(hwnd)) {
                     self.overlay.hide();
+                    self.strip.hide();
                     self.drag = Some(Drag { hwnd, start, ctrl: false });
                     self.timer(TIMER_DRAG, 30);
                 }
@@ -695,4 +1004,27 @@ impl App {
         }
         self.apply();
     }
+}
+
+/// Divides windows over the panes of the monitors that are present.
+fn fill(monitors: &[Monitor], windows: Vec<Docked>, anywhere: bool) -> Stacks {
+    let present = || monitors.iter().enumerate().filter(|(_, m)| m.present);
+    let layout = |(i, m): (usize, &Monitor)| {
+        m.tree.layout(m.area).into_iter().map(move |(id, r)| (id, r, i)).collect::<Vec<_>>()
+    };
+    let panes: Vec<_> = present().flat_map(layout).collect();
+    let spot = |d: &Docked| {
+        let center = win::frame(d.hwnd).unwrap_or_default().center();
+        let own = present().find(|(_, m)| m.area.contains(center)).map(|(i, _)| i);
+        (center, own.filter(|_| !anywhere))
+    };
+    let spots: Vec<_> = windows.iter().map(spot).collect();
+    let mut stacks = Stacks::new();
+    for (window, pane) in windows.into_iter().zip(pattern::assign(&panes, &spots)) {
+        match stacks.get_mut(&pane) {
+            Some(stack) => stack.tabs.push(window),
+            None => drop(stacks.insert(pane, Stack::new(window))),
+        }
+    }
+    stacks
 }

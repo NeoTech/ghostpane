@@ -7,6 +7,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod arranger;
 mod config;
 mod desktop;
 mod help;
@@ -14,6 +15,9 @@ mod hooks;
 mod icon;
 mod ipc;
 mod overlay;
+mod pattern;
+mod popup;
+mod tabs;
 mod tray;
 mod tree;
 mod update;
@@ -39,7 +43,10 @@ pub const MSG_EVENT: u32 = WM_APP + 3;
 pub const MSG_HOOK_FAILED: u32 = WM_APP + 4;
 pub const MSG_SHORTCUTS: u32 = WM_APP + 5;
 pub const MSG_UPDATE: u32 = WM_APP + 6;
-pub const MSG_CROSSED: u32 = WM_APP + 7;
+pub const MSG_DESKTOP: u32 = WM_APP + 7;
+pub const MSG_TAB: u32 = WM_APP + 8;
+pub const MSG_ARRANGER: u32 = WM_APP + 9;
+pub const MSG_ARRANGE: u32 = WM_APP + 10;
 
 pub const TIMER_SETTLE: usize = 1;
 pub const TIMER_HIDE: usize = 2;
@@ -56,6 +63,7 @@ pub const BACKGROUND: &str = "--background";
 const TIMER_DISPLAY: usize = 4;
 const TIMER_UPDATE: usize = 5;
 pub const TIMER_DESKTOP: usize = 6;
+pub const TIMER_TABS: usize = 7;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -190,9 +198,16 @@ fn open(hwnd: HWND, what: &str, arguments: *const u16) {
     }
 }
 
+fn open_arranger(hwnd: HWND) {
+    if let Some(windows) = try_app(|a| a.arrangeable("").len()) {
+        arranger::toggle(hwnd, windows);
+    }
+}
+
 fn open_menu(hwnd: HWND) {
     match tray::menu(hwnd) {
         tray::CMD_SHOW => with_app(App::flash),
+        tray::CMD_ARRANGE => open_arranger(hwnd),
         tray::CMD_KEYS => show_shortcuts(),
         tray::CMD_RESET => with_app(App::reset),
         tray::CMD_SETTINGS => {
@@ -225,7 +240,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
     match msg {
         MSG_ACTION => with_app(|a| a.act(ACTIONS[w].1)),
         MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
-        MSG_CROSSED => with_app(App::crossed),
+        MSG_DESKTOP => with_app(App::desktop_done),
+        MSG_TAB => win::focus(l as HWND),
+        MSG_ARRANGER => open_arranger(hwnd),
+        MSG_ARRANGE => {
+            if let Some((mode, pattern)) = arranger::choice() {
+                with_app(|a| drop(a.arrange(mode, pattern, "")));
+            }
+        }
         MSG_UPDATE => update_news(hwnd, w != 0),
         MSG_SHORTCUTS => show_shortcuts(),
         MSG_TRAY => match l as u32 {

@@ -78,13 +78,16 @@ try {
   Expect 'zoom resizes the window' 'A B C';         Check 'zoomed is bigger' ((PaneOf C).Rect -ne $small)
   Ctl zoom --window $h.C;                           Expect 'unzoom' 'A B C'
   Ctl release --window $h.B;                        Expect 'release leaves the pane empty' 'A - C'; Floats 'release restores the old position' B
-  Ctl dock --window $h.B --pane (PaneOf C).Id;      Expect 'docking into a full pane replaces its window' 'A - B'; Floats 'the replaced window floats again' C
-  Ctl close-pane --window $h.B;                     Expect 'close-pane gives the space to its neighbour' 'A -'; Floats 'its window floats again' B
+  Ctl dock --window $h.B --pane (PaneOf C).Id;      Expect 'docking into a full pane adds a tab' 'A - C B'
+  $front = { (Panes | ? { $_.Id -eq (PaneOf C).Id -and $_.Flags -notmatch '\+' }).Window }
+  Check 'the new tab is in front' ((& $front) -eq $h.B)
+  Ctl close-pane --window $h.B;                     Expect 'close-pane gives the space to its neighbour' 'A -'; Floats 'its windows float again' B; Floats 'both of them' C
   Ctl dock --window $h.B
   [void][W]::PostMessage([IntPtr][Convert]::ToInt64($h.B, 16), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -m 500
   Expect 'closing a program empties its pane' 'A -'
   Check 'errors: unknown command' (Refused wat);    Check 'errors: unknown window' (Refused dock --window nosuchwindow123)
   Check 'errors: unknown pane' (Refused dock --window $h.A --pane 9999); Check 'errors: missing value' (Refused dock --pane)
+  Check 'errors: arranging needs a pattern' (Refused arrange); Check 'errors: unknown pattern' (Refused arrange --pattern 9x9 --window GPCli)
   Ctl help; Check 'help lists the commands' (($out -join "`n") -match 'split-vertical')
   Ctl reload; Expect 'reload keeps the panes' 'A -'
   Settings 'start_with_windows=true'; Ctl reload

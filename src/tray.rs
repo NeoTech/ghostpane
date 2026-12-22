@@ -19,6 +19,7 @@ pub const CMD_AUTOSTART: usize = 6;
 pub const CMD_EXIT: usize = 7;
 pub const CMD_CHECK: usize = 8;
 pub const CMD_UPDATE: usize = 9;
+pub const CMD_ARRANGE: usize = 10;
 
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const THEME_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -95,6 +96,7 @@ pub fn menu(hwnd: HWND) -> usize {
         };
         let line = || AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add(CMD_SHOW, "Show panes", 0);
+        add(CMD_ARRANGE, "Arrange windows...", 0);
         add(CMD_KEYS, "Keyboard shortcuts", 0);
         line();
         add(CMD_RESET, "Release all windows and clear panes", 0);

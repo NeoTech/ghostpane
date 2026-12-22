@@ -119,8 +119,8 @@ pub fn on_other_desktop(hwnd: HWND) -> bool {
     !is_minimized(hwnd) && cloaked(hwnd) & DWM_CLOAKED_SHELL != 0
 }
 
-/// Whether this is an ordinary top-level program window.
-pub fn dockable(hwnd: HWND) -> bool {
+/// Whether this is an ordinary top-level program window, on any desktop.
+fn ordinary(hwnd: HWND) -> bool {
     unsafe {
         if hwnd.is_null()
             || IsWindowVisible(hwnd) == 0
@@ -128,9 +128,6 @@ pub fn dockable(hwnd: HWND) -> bool {
             || !GetWindow(hwnd, GW_OWNER).is_null()
             || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
         {
-            return false;
-        }
-        if cloaked(hwnd) != 0 {
             return false;
         }
         let mut buf = [0u16; 128];
@@ -148,16 +145,47 @@ pub fn dockable(hwnd: HWND) -> bool {
     }
 }
 
+/// Whether this window can be docked: an ordinary one on the current desktop.
+pub fn dockable(hwnd: HWND) -> bool {
+    ordinary(hwnd) && cloaked(hwnd) == 0
+}
+
+/// Whether arranging everything should include this window. Leaves out minimized
+/// windows, fixed-size ones, and those Windows won't let us move.
+pub fn arrangeable(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let nothing = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    !is_minimized(hwnd)
+        && style & (WS_THICKFRAME | WS_MAXIMIZEBOX) != 0
+        && unsafe { SetWindowPos(hwnd, null_mut(), 0, 0, 0, 0, nothing) } != 0
+}
+
+/// Puts a window above the others without giving it the focus, or right behind `under`.
+pub fn raise(hwnd: HWND, under: Option<HWND>) {
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    unsafe { SetWindowPos(hwnd, under.unwrap_or(HWND_TOP), 0, 0, 0, 0, flags) };
+}
+
+/// The top-level window at a point on the screen.
+pub fn at(point: (i32, i32)) -> HWND {
+    unsafe { GetAncestor(WindowFromPoint(POINT { x: point.0, y: point.1 }), GA_ROOT) }
+}
+
 pub fn title(hwnd: HWND) -> String {
     let mut buf = [0u16; 256];
     let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// Every window that can be docked, frontmost first.
-pub fn all_dockable() -> Vec<HWND> {
+/// Whether a window has this text in its title. Upper and lower case are the same.
+pub fn matches(hwnd: HWND, text: &str) -> bool {
+    title(hwnd).to_lowercase().contains(&text.to_lowercase())
+}
+
+/// Every ordinary window on every desktop, frontmost first.
+fn all() -> Vec<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> i32 {
-        if dockable(hwnd) {
+        if ordinary(hwnd) {
             (*(out as *mut Vec<HWND>)).push(hwnd);
         }
         1
@@ -165,6 +193,17 @@ pub fn all_dockable() -> Vec<HWND> {
     let mut out = Vec::new();
     unsafe { EnumWindows(Some(each), &mut out as *mut _ as LPARAM) };
     out
+}
+
+/// Every window that can be docked, frontmost first.
+pub fn all_dockable() -> Vec<HWND> {
+    all().into_iter().filter(|&h| cloaked(h) == 0).collect()
+}
+
+/// Windows that may be on another desktop. Explorer also hides store apps it has
+/// suspended this way, so the desktop they claim to be on still has to be checked.
+pub fn all_elsewhere() -> Vec<HWND> {
+    all().into_iter().filter(|&h| on_other_desktop(h)).collect()
 }
 
 /// The focused window, if it is one that can be docked.

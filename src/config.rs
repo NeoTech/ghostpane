@@ -16,6 +16,9 @@ pub enum Action {
     Zoom,
     Show,
     Shortcuts,
+    Arranger,
+    /// To the next tab, or the previous one.
+    Tab(bool),
 }
 
 /// Every bindable action: setting name, action, default keys, description.
@@ -29,6 +32,9 @@ pub const ACTIONS: &[(&str, Action, &str, &str)] = &[
     ("zoom",             Action::Zoom,                 "win+shift+z",          "Zoom the window to full screen and back"),
     ("show-panes",       Action::Show,                 "win+shift+q",          "Show the panes for a moment"),
     ("shortcuts",        Action::Shortcuts,            "win+shift+h",          "Show this list of shortcuts"),
+    ("arranger",         Action::Arranger,             "win+shift+g",          "Arrange many windows at once"),
+    ("next-tab",         Action::Tab(true),            "win+shift+pagedown",   "Next window in this pane"),
+    ("previous-tab",     Action::Tab(false),           "win+shift+pageup",     "Previous window in this pane"),
     ("move-left",        Action::Move(Dir::Left),      "win+shift+left",       "Move the window one pane left"),
     ("move-right",       Action::Move(Dir::Right),     "win+shift+right",      "Move the window one pane right"),
     ("move-up",          Action::Move(Dir::Up),        "win+shift+up",         "Move the window one pane up"),

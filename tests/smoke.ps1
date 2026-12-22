@@ -121,7 +121,7 @@ try {
   [T]::Drop(); Start-Sleep -m 60; [T]::Key($CTRL, $true); Start-Sleep -m 600
   Check 'the floating window was not already there' ($f[0] -ne $left[0])
   At 'ctrl+drag docks a floating window' A $left
-  $f = Frame C; Check 'the replaced window is released' ($f[2] - $f[0] -lt 800) "C $f"
+  At 'the window that was there stays as a tab' C $left
   Start-Sleep 2
   Focus B; Press $WIN, $SHIFT, 0x58;        $f = Frame B; Check 'close pane releases B' ($f[2] - $f[0] -lt 800) "B $f"
 

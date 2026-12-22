@@ -7,6 +7,8 @@ tray as a small ghost.
 Ghostpane only moves and resizes windows from outside. When you exit, every program
 keeps running and every window stays exactly where it is.
 
+![Four panes, each filled by a window](docs/panes.png)
+
 ## Install
 
 Download the installer from the [releases page](https://github.com/NeoTech/ghostpane/releases).
@@ -40,19 +42,50 @@ line), need nothing else installed.
 | Win+Shift+X | Remove the pane and release its window |
 | Win+Shift+Z | Zoom the window to the whole screen, and back |
 | Win+Shift+Q | Show the panes for a moment |
+| Win+Shift+G | Arrange many windows at once |
+| Win+Shift+PageUp / PageDown | Switch between the windows in a pane |
 | Win+Shift+H | Show all shortcuts |
 | Ctrl+drag a window | Drop it into a pane |
 
 - Splitting while a floating window has the focus docks that window too, so
   Win+Shift+< is all it takes to start.
 - Dropping a docked window on another swaps the two. Dropping a floating window on a
-  docked one replaces it, and the old one goes back to where it was before docking.
+  full pane adds it there as a tab.
 - Docked windows are locked: dragged without Ctrl, they snap back. Dragging their
   border moves the divider.
 - Closing a program leaves its pane empty.
 
 These replace a few Windows shortcuts while Ghostpane runs, such as Win+Shift+arrows
 (move to another monitor) and Win+Alt+up/down (snap to top/bottom).
+
+Win+Shift+H lists them all, with any changes you made:
+
+![The shortcut list](docs/shortcuts.png)
+
+## Several windows in one pane
+
+Windows that share a pane lie on top of each other. Rest the mouse at the top edge of the
+pane to see their tabs, and click one to bring it to the front. The others are only
+covered, never hidden or minimized.
+
+![Tabs at the top of a pane](docs/tabs.png)
+
+## Arranging many windows
+
+Win+Shift+G, or *Arrange windows* in the tray menu, opens the arranger. Drag over the
+squares to size a grid, or pick one of the layouts, and choose:
+
+- **This desktop** arranges the windows of this desktop. If there are more windows than
+  panes, the extra ones become tabs.
+- **Spread out** gives every window a pane of its own. The ones that don't fit go to new
+  desktops with the same layout, added at the end.
+- **Collect all** brings the windows of every desktop here. The emptied desktops stay.
+
+![The arranger](docs/arranger.png)
+
+The new layout replaces the panes that were there. Minimized and fixed-size windows and
+programs running as administrator are left alone. With several monitors, each one gets
+the layout, and only *Spread out* moves windows from one monitor to another.
 
 ## Virtual desktops
 
@@ -64,9 +97,9 @@ Win+Shift+left in the leftmost one to the previous. With several monitors, the n
 monitor comes first. The window lands in an empty pane, or stays undocked if there is
 none. Past the last desktop nothing happens.
 
-Windows has no official way to do that last part, so Ghostpane uses an interface meant
-for Explorer. If a Windows update changes it, Ghostpane says so and leaves the window
-where it is; everything else keeps working.
+Windows has no official way to move other programs' windows between desktops, so for
+this, *Spread out* and *Collect all*, Ghostpane uses an interface meant for Explorer. If a Windows update changes it, Ghostpane says so and leaves the windows
+where they are; everything else keeps working.
 
 ## Settings
 
@@ -83,6 +116,7 @@ left Shift on European layouts, the comma key on US ones.
     ghostctl windows                              # what can be docked
     ghostctl split-vertical --window firefox      # by title, or by 0x handle
     ghostctl dock --window spotify --pane 2
+    ghostctl arrange --pattern 3x2                # or spread, or collect
     ghostctl list                                 # panes and what is in them
     ghostctl help
 
@@ -115,6 +149,7 @@ by hand builds the installer without publishing it.
     powershell -ExecutionPolicy Bypass -File tests\cli.ps1    # panes, through ghostctl
     powershell -ExecutionPolicy Bypass -File tests\smoke.ps1  # real keys and mouse: hands off
     powershell -ExecutionPolicy Bypass -File tests\desktops.ps1 # virtual desktops: hands off
+    powershell -ExecutionPolicy Bypass -File tests\arrange.ps1 # tabs and the arranger: hands off
     powershell -ExecutionPolicy Bypass -File tests\update.ps1 # updates, from a fake GitHub
 
 ## License
