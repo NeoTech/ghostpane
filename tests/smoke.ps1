@@ -166,7 +166,7 @@ try {
   # They are one window: split side by side, split top and bottom, remove.
   function List { @(& $ctl list) | % { $c = $_ -split "`t"; [pscustomobject]@{ Id = $c[0]; F = $c[1]; R = [int[]]($c[2] -split ','); W = $c[3] } } }
   function Buttons { @([T]::Visible('GhostpaneSplit') | % { $r = [T]::Frame($_); [pscustomobject]@{ X = ($r.L + $r.Rt) / 2; Y = ($r.T + $r.B) / 2; W = $r.Rt - $r.L } }) }
-  function Centered { $b = Buttons; $p = @(List | sort Id -Unique); $b.Count -eq $p.Count -and !($p | ? { $q = $_.R; !($b | ? { [math]::Abs($_.X - ($q[0] + $q[2]) / 2) -le 1 -and [math]::Abs($_.Y - ($q[1] + $q[3]) / 2) -le 1 }) }) }
+  function Centered { $b = @(Buttons); $p = @(List | sort Id -Unique); $b.Count -eq $p.Count -and !($p | ? { $q = $_.R; !($b | ? { [math]::Abs($_.X - ($q[0] + $q[2]) / 2) -le 1 -and [math]::Abs($_.Y - ($q[1] + $q[3]) / 2) -le 1 }) }) }
   function Empty { @(List | ? { $_.W -eq '-' }) }
   function Has($name) { @(List | ? { $_.W -eq ('0x{0:x}' -f [long]$wins[$name]) }).Count -eq 1 }
   function Split($name, [int]$side) { Click (List | ? { $_.W -eq ('0x{0:x}' -f [long]$wins[$name]) }).R $side }
