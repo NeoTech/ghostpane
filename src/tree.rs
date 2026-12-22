@@ -1,5 +1,7 @@
 //! The pane tree: pure geometry, no Win32. Each monitor owns one tree.
 
+use serde_json::{json, Value};
+
 pub type PaneId = u32;
 
 /// No split or resize may leave a pane narrower or shorter than this.
@@ -113,6 +115,33 @@ impl Node {
         }
     }
 
+    fn to_json(&self) -> Value {
+        match self {
+            Node::Leaf(id) => json!(id),
+            Node::Split { axis, ratio, a, b } => {
+                let name = if *axis == Axis::Columns { "columns" } else { "rows" };
+                json!({ "split": name, "at": ratio, "panes": [a.to_json(), b.to_json()] })
+            }
+        }
+    }
+
+    fn from_json(v: &Value) -> Option<Self> {
+        if let Some(id) = v.as_u64() {
+            return Some(Node::Leaf(id.try_into().ok().filter(|&id| id < PaneId::MAX)?));
+        }
+        let axis = match v["split"].as_str()? {
+            "columns" => Axis::Columns,
+            "rows" => Axis::Rows,
+            _ => return None,
+        };
+        Some(Node::Split {
+            axis,
+            ratio: v["at"].as_f64().filter(|r| (0.0..=1.0).contains(r))?,
+            a: Box::new(Self::from_json(&v["panes"][0])?),
+            b: Box::new(Self::from_json(&v["panes"][1])?),
+        })
+    }
+
     fn split(&mut self, id: PaneId, axis: Axis, new: PaneId) -> bool {
         match self {
             Node::Leaf(x) if *x == id => {
@@ -177,6 +206,14 @@ pub struct Tree {
 impl Tree {
     pub fn new(id: PaneId) -> Self {
         Self { root: Node::Leaf(id) }
+    }
+
+    pub fn to_json(&self) -> Value {
+        self.root.to_json()
+    }
+
+    pub fn from_json(v: &Value) -> Option<Self> {
+        Some(Self { root: Node::from_json(v)? })
     }
 
     /// Puts trees next to or below each other, sized by their weights.
@@ -336,5 +373,18 @@ mod tests {
         assert!(t.nudge(3, Dir::Left, 100, AREA));
         assert_eq!(rect(&t, 1).r, 450);
         assert!(!Tree::new(1).nudge(1, Dir::Left, 10, AREA));
+    }
+
+    #[test]
+    fn survives_saving() {
+        let mut t = Tree::new(1);
+        t.split(1, Axis::Columns, 2);
+        t.split(2, Axis::Rows, 3);
+        t.nudge(1, Dir::Right, 77, AREA);
+        let back = Tree::from_json(&t.to_json()).unwrap();
+        assert_eq!(back.layout(AREA), t.layout(AREA));
+        for bad in ["null", "-1", "{}", r#"{"split":"rows","at":7,"panes":[1,2]}"#] {
+            assert!(Tree::from_json(&serde_json::from_str(bad).unwrap()).is_none(), "{bad}");
+        }
     }
 }

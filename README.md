@@ -68,6 +68,9 @@ Windows that share a pane lie on top of each other. Rest the mouse at the top ed
 pane to see their tabs, and click one to bring it to the front. The others are only
 covered, never hidden or minimized.
 
+Holding Win+Shift shows the tabs too, with the mouse anywhere in the pane. If you change
+the `next-tab` shortcut in the settings, hold the modifier keys of that one instead.
+
 ![Tabs at the top of a pane](docs/tabs.png)
 
 ## Arranging many windows
@@ -130,18 +133,32 @@ panes are cleared. Set `update_check = false` to turn the daily check off.
 
 A copy you built yourself does not replace itself; it opens the releases page instead.
 
+## After a crash
+
+If Ghostpane crashes or is killed, start it again: your panes come back, with the windows
+that are still open in them. For this it keeps the current panes in
+`%LOCALAPPDATA%\Ghostpane\layout.json`, and removes that file when it closes normally.
+
+`crash.log` in the same folder tells when Ghostpane started and closed, and for a crash
+where in the program it happened and the last steps before it. Please add it when you
+[report a crash](https://github.com/NeoTech/ghostpane/issues). Neither file contains
+window titles or anything you type. A start with no `closed` or `CRASHED` after it means
+that something else ended Ghostpane.
+
 ## Limits
 
 - Programs running as administrator can't be moved, and shortcuts don't work while one
   has the focus, unless Ghostpane runs as administrator too.
 - Programs with a minimum size can stick out of a small pane.
-- The layout is not saved between runs.
+- The panes are not kept when you close Ghostpane, only after a crash.
 
 ## Releases
 
 The *Release* workflow builds, tests and packages the installer. To publish a version,
 set it in `Cargo.toml` and push a matching tag, such as `v0.1.0`. Running the workflow
 by hand builds the installer without publishing it.
+
+The `.pdb` file with each release turns the addresses in a crash log into lines of source.
 
 ## Tests
 
@@ -151,6 +168,7 @@ by hand builds the installer without publishing it.
     powershell -ExecutionPolicy Bypass -File tests\desktops.ps1 # virtual desktops: hands off
     powershell -ExecutionPolicy Bypass -File tests\arrange.ps1 # tabs and the arranger: hands off
     powershell -ExecutionPolicy Bypass -File tests\update.ps1 # updates, from a fake GitHub
+    powershell -ExecutionPolicy Bypass -File tests\crash.ps1 # the crash log and what comes back
 
 ## License
 

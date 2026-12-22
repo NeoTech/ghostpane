@@ -32,7 +32,8 @@ fn post(msg: u32, w: usize, l: isize) {
     unsafe { PostMessageW(MAIN.load(Ordering::Relaxed) as HWND, msg, w, l) };
 }
 
-fn modifiers() -> u8 {
+/// The modifier keys that are down now.
+pub fn modifiers() -> u8 {
     let down = |vk: u16| unsafe { GetAsyncKeyState(vk as i32) < 0 };
     let mut mods = 0;
     if down(VK_LWIN) || down(VK_RWIN) {
@@ -52,7 +53,7 @@ fn modifiers() -> u8 {
 
 /// Windows opens the Start menu when Win goes down and up with nothing between.
 /// We hide the key that was between, so send an unassigned one in its place.
-fn mask_start_menu() {
+pub fn mask_start_menu() {
     unsafe {
         let mut inputs: [INPUT; 2] = zeroed();
         for (i, flags) in [0, KEYEVENTF_KEYUP].into_iter().enumerate() {

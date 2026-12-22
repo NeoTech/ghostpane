@@ -75,7 +75,7 @@ function Expect($what, $want) {
 $home0 = Now
 
 function Use-Settings {
-  $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'
+  $env:GHOSTPANE_DATA = "$env:TEMP\gp-data-$PID"; $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'
 }
 # Adds a desktop at the end and goes there.
 function Add-Desktop {
@@ -99,5 +99,5 @@ function Close-Everything {
   Start-Sleep -m 1000
   foreach ($try in 1..12) { if (!$home0 -or (Now) -eq $home0) { break }; $i = @(All); $k = if ([array]::IndexOf($i, (Now)) -lt [array]::IndexOf($i, $home0)) { $RIGHT } else { $LEFT }; Keys $WIN, $CTRL, $k; Start-Sleep -m 700 }
   foreach ($k in $WIN, $SHIFT, $CTRL) { [D]::Key($k, $true) }
-  if ($env:GHOSTPANE_CONFIG) { Remove-Item $env:GHOSTPANE_CONFIG }
+  if ($env:GHOSTPANE_CONFIG) { Remove-Item $env:GHOSTPANE_CONFIG; Remove-Item $env:GHOSTPANE_DATA -Recurse -EA SilentlyContinue }
 }

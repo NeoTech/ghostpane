@@ -9,6 +9,7 @@
 mod app;
 mod arranger;
 mod config;
+mod crash;
 mod desktop;
 mod help;
 mod hooks;
@@ -23,7 +24,7 @@ mod tree;
 mod update;
 mod win;
 
-use app::App;
+use app::{saved, App};
 use config::ACTIONS;
 use update::State;
 use std::cell::{Cell, RefCell};
@@ -64,6 +65,7 @@ const TIMER_DISPLAY: usize = 4;
 const TIMER_UPDATE: usize = 5;
 pub const TIMER_DESKTOP: usize = 6;
 pub const TIMER_TABS: usize = 7;
+pub const TIMER_SAVE: usize = 8;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -85,8 +87,9 @@ fn with_app(f: impl FnOnce(&mut App)) {
 
 /// Reloads the settings. Returns what is wrong with them, if anything.
 fn reload(hwnd: HWND) -> Vec<String> {
-    let (gap, errors) = load_config(hwnd);
+    let (gap, tab_modifiers, errors) = load_config(hwnd);
     with_app(|a| {
+        a.tab_modifiers = tab_modifiers;
         a.set_gap(gap);
         a.flash();
     });
@@ -155,8 +158,33 @@ unsafe fn command(hwnd: HWND, from: HWND, l: LPARAM) -> LRESULT {
     code
 }
 
-fn load_config(hwnd: HWND) -> (i32, Vec<String>) {
+/// Keeps track of the last steps for the crash log.
+fn note(msg: u32, w: WPARAM, l: LPARAM) {
+    let (what, number) = match msg {
+        MSG_ACTION => (ACTIONS.get(w).map_or("shortcut", |a| a.0), 0),
+        MSG_EVENT => match w as u32 {
+            EVENT_SYSTEM_FOREGROUND => ("focus went to window", l),
+            EVENT_SYSTEM_MOVESIZESTART => ("drag started, window", l),
+            EVENT_SYSTEM_MOVESIZEEND => ("drag ended, window", l),
+            _ => return,
+        },
+        MSG_TAB => ("tab clicked, window", l),
+        MSG_ARRANGER => ("arranger", 0),
+        MSG_SHORTCUTS => ("shortcut list", 0),
+        MSG_TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => ("tray icon", l),
+        WM_COPYDATA => ("ghostctl", 0),
+        WM_DISPLAYCHANGE => ("display change", 0),
+        WM_CLOSE => ("close", 0),
+        _ => return,
+    };
+    crash::note(what, number);
+}
+
+/// Applies the settings. Returns what the app needs, the gap and the modifiers that
+/// show tabs, and what is wrong with the file.
+fn load_config(hwnd: HWND) -> (i32, u8, Vec<String>) {
     let (mut config, first_run) = config::load();
+    let tab_modifiers = config.tab_modifiers();
     if config.start_with_windows.is_some_and(|on| !(on && tray::autostart()) && !tray::set_autostart(on)) {
         config.errors.push("could not change the Windows startup entry".into());
     }
@@ -178,7 +206,7 @@ fn load_config(hwnd: HWND) -> (i32, Vec<String>) {
         tray::notify(hwnd, "Ghostpane is running", &text);
     }
     KEYS.set(config.keys);
-    (config.gap, config.errors)
+    (config.gap, tab_modifiers, config.errors)
 }
 
 fn show_shortcuts() {
@@ -237,6 +265,7 @@ fn open_menu(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    note(msg, w, l);
     match msg {
         MSG_ACTION => with_app(|a| a.act(ACTIONS[w].1)),
         MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
@@ -275,6 +304,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         }
         WM_CLOSE => {
             DestroyWindow(hwnd);
+        }
+        // Signing out or shutting down. The process may end right after this.
+        WM_ENDSESSION if w != 0 => {
+            saved::clear();
+            crash::closed("Windows is signing out");
         }
         WM_DESTROY => {
             tray::remove(hwnd);
@@ -317,6 +351,10 @@ fn detach() -> bool {
 }
 
 fn main() {
+    if let Some(kind) = std::env::args().skip_while(|a| a != "--crash-test").nth(1) {
+        crash::start();
+        return crash::test(&kind);
+    }
     if !std::env::args().any(|a| a == BACKGROUND) && detach() {
         return;
     }
@@ -325,6 +363,7 @@ fn main() {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return;
         }
+        crash::start();
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 
         let instance = GetModuleHandleW(null());
@@ -354,8 +393,17 @@ fn main() {
             return;
         }
         tray::update(hwnd);
-        let (gap, _) = load_config(hwnd);
-        APP.set(Some(App::new(hwnd, overlay::Overlay::new(instance), gap)));
+        let (gap, tab_modifiers, _) = load_config(hwnd);
+        let mut app = App::new(hwnd, overlay::Overlay::new(instance), gap);
+        app.tab_modifiers = tab_modifiers;
+        APP.set(Some(app));
+        if let Some(old) = saved::take() {
+            if try_app(|a| a.recover(&old)) == Some(true) {
+                crash::note("panes restored", 0);
+                let text = "Ghostpane did not close properly last time. Your panes are back.";
+                tray::notify(hwnd, "Panes restored", text);
+            }
+        }
         hooks::start(hwnd);
         if std::env::args().any(|a| a == UPDATED) {
             tray::notify(hwnd, "Ghostpane", &format!("Updated to {}.", update::VERSION));
@@ -367,5 +415,7 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        saved::clear();
+        crash::closed("as asked");
     }
 }

@@ -7,8 +7,8 @@ use crate::overlay::{Overlay, Shape};
 use crate::pattern::{self, Pattern, MAX_COLUMNS, MAX_ROWS, PRESETS};
 use crate::tabs::Strip;
 use crate::tree::{neighbor, Axis, Dir, PaneId, Rect, Tree, MIN_PANE};
-use crate::{tray, win};
-use crate::{TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SETTLE, TIMER_TABS};
+use crate::{crash, hooks, tray, win};
+use crate::{TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SAVE, TIMER_SETTLE, TIMER_TABS};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LBUTTON};
@@ -19,8 +19,12 @@ const RESIZE_STEP: i32 = 40;
 /// Longer than the animation between desktops.
 const DESKTOP_MS: u32 = 700;
 
+pub mod saved;
+
 const TAB_TICK_MS: u32 = 100;
 const TAB_REST_TICKS: i32 = 3;
+/// The same while holding the keys: long enough not to flash with every shortcut.
+const TAB_HOLD_TICKS: i32 = 2;
 const TAB_LEAVE_TICKS: i32 = 3;
 /// How long the strip stays after switching tabs with the keyboard.
 const TAB_SHOW_TICKS: i32 = 12;
@@ -157,6 +161,11 @@ pub struct App {
     /// Ticks that the mouse has been resting at the top of a pane, or away from the strip.
     hover: i32,
     watching_tabs: bool,
+    /// Holding these shows the tabs of the pane under the mouse. 0 for never.
+    pub tab_modifiers: u8,
+    /// Whether changes are waiting to be saved, and what was saved last.
+    save_due: bool,
+    saved: String,
 }
 
 impl App {
@@ -178,6 +187,9 @@ impl App {
             strip: Strip::new(hwnd),
             hover: 0,
             watching_tabs: false,
+            tab_modifiers: 0,
+            save_due: false,
+            saved: String::new(),
         };
         app.refresh_monitors();
         app
@@ -196,6 +208,7 @@ impl App {
             return;
         }
         let known = desktop::all();
+        crash::note("desktop changed, of", known.len() as isize);
         // The first ID appears with the second desktop. What we had until then
         // belongs to the original one, which is the leftmost.
         let was = self.desktop.or(known.first().copied()).unwrap_or(now);
@@ -237,6 +250,7 @@ impl App {
     /// Takes a window out of whatever pane it is in, on any desktop.
     fn undock(&mut self, hwnd: HWND) -> Option<Docked> {
         if let Some((pane, window)) = take(&mut self.docked, hwnd) {
+            self.save_soon();
             self.zoomed = self.zoomed.filter(|z| *z != pane);
             return Some(window);
         }
@@ -254,6 +268,7 @@ impl App {
 
     /// Goes on after desktop::start.
     pub fn desktop_done(&mut self) {
+        crash::note("desktop work done", 0);
         let (Some(job), Some(outcome)) = (self.job.take(), desktop::outcome()) else { return };
         self.sync_desktop();
         if let Some(e) = &outcome.error {
@@ -326,6 +341,10 @@ impl App {
         if self.job.is_some() || self.drag.is_some() {
             return Err("Ghostpane is still moving windows, try again in a moment".into());
         }
+        if !self.monitors.iter().any(|m| m.present) {
+            return Err("there is no monitor".into());
+        }
+        crash::note("arrange", mode as isize);
         if mode == Mode::Collect {
             self.job = Some(Job::Collect(pattern, filter.into()));
             desktop::start(self.hwnd, Task::Collect(filter.into()));
@@ -350,6 +369,9 @@ impl App {
     /// Replaces the panes of this desktop and docks these windows, frontmost first.
     /// Unless `anywhere`, each stays on its monitor.
     fn lay_out(&mut self, pattern: Pattern, windows: Vec<Docked>, anywhere: bool) {
+        if !self.monitors.iter().any(|m| m.present) {
+            return; // Nothing to put them on.
+        }
         let next = &mut self.next_id;
         for m in self.monitors.iter_mut().filter(|m| m.present) {
             m.tree = pattern.tree(&mut || {
@@ -368,6 +390,9 @@ impl App {
     fn lay_out_away(&mut self, id: Id, pattern: Pattern, windows: Vec<Docked>) {
         let present = self.monitors.iter().filter(|m| m.present);
         let monitors: Vec<_> = present.map(|m| (m.name.clone(), m.area)).collect();
+        if monitors.is_empty() {
+            return;
+        }
         let next = &mut self.next_id;
         let monitors: Vec<_> = monitors
             .into_iter()
@@ -388,6 +413,7 @@ impl App {
         }
         // `active` is corrected when the desktop comes up.
         self.away.insert(id, Away { monitors, docked, active: 0, zoomed: None });
+        self.save_soon();
     }
 
     /// Starts or keeps watching for the mouse if any pane has several windows.
@@ -406,7 +432,7 @@ impl App {
     }
 
     /// Shows the tab strip when the mouse rests at the top edge of a pane with several
-    /// windows, and hides it once the mouse has left.
+    /// windows, or anywhere on it with the right keys held, and hides it afterwards.
     fn tab_tick(&mut self) {
         if !self.docked.values().any(|s| s.tabs.len() > 1) {
             self.strip.hide();
@@ -418,13 +444,31 @@ impl App {
             return self.strip.hide();
         }
         let mouse = win::cursor();
+        // Holding the keys that switch tabs shows them from anywhere in the pane.
+        let held = self.tab_modifiers != 0 && hooks::modifiers() == self.tab_modifiers;
         // The gap above the pane counts too: at the top of the screen that is where
         // the mouse stops.
         let edge = |r: Rect| Rect::new(r.l, r.t - self.gap.max(1), r.r, r.t + TAB_EDGE);
+        let over = self.docked.iter().find_map(|(&pane, stack)| {
+            let r = self.target(pane).filter(|_| stack.tabs.len() > 1)?;
+            let look = if held && r.contains(mouse) {
+                mouse
+            } else if edge(r).contains(mouse) {
+                (mouse.0, r.t + TAB_EDGE)
+            } else {
+                return None;
+            };
+            // Not when something else covers the pane.
+            stack.position(win::at(look)).map(|_| pane)
+        });
         if let Some((pane, strip)) = self.strip.shown() {
+            if let Some(other) = over.filter(|&o| held && o != pane) {
+                self.hover = 0;
+                self.strip.hide();
+                return self.show_tabs(other);
+            }
             let several = self.docked.get(&pane).is_some_and(|s| s.tabs.len() > 1);
-            let near = strip.inset(-TAB_EDGE).contains(mouse)
-                || self.target(pane).is_some_and(|r| edge(r).contains(mouse));
+            let near = over == Some(pane) || strip.inset(-TAB_EDGE).contains(mouse);
             self.hover = if near { self.hover.min(0) } else { self.hover + 1 };
             if !several || self.hover >= TAB_LEAVE_TICKS {
                 self.strip.hide();
@@ -434,15 +478,14 @@ impl App {
             }
             return;
         }
-        let over = self.docked.iter().find_map(|(&pane, stack)| {
-            let r = self.target(pane).filter(|r| edge(*r).contains(mouse))?;
-            // Not when something else covers the pane.
-            let window = win::at((mouse.0, r.t + TAB_EDGE));
-            (stack.tabs.len() > 1 && stack.position(window).is_some()).then_some(pane)
-        });
         self.hover = if over.is_some() && !win::key_down(VK_LBUTTON) { self.hover + 1 } else { 0 };
-        if let Some(pane) = over.filter(|_| self.hover >= TAB_REST_TICKS) {
+        let rest = if held { TAB_HOLD_TICKS } else { TAB_REST_TICKS };
+        if let Some(pane) = over.filter(|_| self.hover >= rest) {
             self.hover = 0;
+            if held {
+                // Letting go of Win should not open the Start menu now.
+                hooks::mask_start_menu();
+            }
             self.show_tabs(pane);
         }
     }
@@ -522,6 +565,7 @@ impl App {
     fn apply(&mut self) {
         self.place_all();
         self.watch_tabs();
+        self.save_soon();
         self.timer(TIMER_SETTLE, 150);
     }
 
@@ -542,6 +586,7 @@ impl App {
             }
             TIMER_DRAG => self.drag_tick(),
             TIMER_TABS => self.tab_tick(),
+            TIMER_SAVE => self.save(),
             _ => {}
         }
     }
@@ -836,6 +881,7 @@ impl App {
                     stack.front = (stack.front + if forward { 1 } else { n - 1 }) % n;
                     win::focus(stack.front());
                     self.active = pane;
+                    self.save_soon();
                     self.strip.hide();
                     self.show_tabs(pane);
                     self.hover = -TAB_SHOW_TICKS;
@@ -922,6 +968,7 @@ impl App {
         match event {
             EVENT_SYSTEM_FOREGROUND => {
                 if let Some(pane) = pane {
+                    self.save_soon();
                     if let Some(stack) = self.docked.get_mut(&pane) {
                         stack.front = stack.position(hwnd).unwrap_or(stack.front);
                     }

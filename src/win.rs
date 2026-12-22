@@ -120,7 +120,7 @@ pub fn on_other_desktop(hwnd: HWND) -> bool {
 }
 
 /// Whether this is an ordinary top-level program window, on any desktop.
-fn ordinary(hwnd: HWND) -> bool {
+pub fn ordinary(hwnd: HWND) -> bool {
     unsafe {
         if hwnd.is_null()
             || IsWindowVisible(hwnd) == 0
@@ -164,6 +164,13 @@ pub fn arrangeable(hwnd: HWND) -> bool {
 pub fn raise(hwnd: HWND, under: Option<HWND>) {
     let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
     unsafe { SetWindowPos(hwnd, under.unwrap_or(HWND_TOP), 0, 0, 0, 0, flags) };
+}
+
+/// The ID of the process a window belongs to.
+pub fn process(hwnd: HWND) -> u32 {
+    let mut id = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut id) };
+    id
 }
 
 /// The top-level window at a point on the screen.

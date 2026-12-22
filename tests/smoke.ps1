@@ -75,7 +75,7 @@ function At($what, $name, $want) {
 
 try {
   if (Get-Process ghostpane -EA SilentlyContinue) { throw 'Ghostpane is already running, quit it first' }
-  $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'
+  $env:GHOSTPANE_DATA = "$env:TEMP\gp-data-$PID"; $env:GHOSTPANE_CONFIG = [IO.Path]::GetTempFileName(); Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'
   $gp = Start-Process $Exe '--background' -PassThru; Start-Sleep -m 800
   Start-TestWindow A 300 200; Start-TestWindow B 900 300; Start-TestWindow C 1200 500
   'A', 'B', 'C' | % { Wait-TestWindow $_ }; Start-Sleep -m 400
@@ -122,6 +122,24 @@ try {
   Check 'the floating window was not already there' ($f[0] -ne $left[0])
   At 'ctrl+drag docks a floating window' A $left
   At 'the window that was there stays as a tab' C $left
+
+  # Holding the keys that switch tabs shows them, wherever the mouse is in the pane.
+  function Strip { $s = [T]::FindWindow('GhostpaneTabs', [NullString]::Value); if ([T]::IsWindowVisible($s)) { $s } }
+  function Soon($test) { foreach ($i in 1..30) { if (& $test) { return $true }; Start-Sleep -m 50 }; $false }
+  function Hold([int[]]$keys, $test) { foreach ($k in $keys) { [T]::Key($k, $false) }; Soon $test; foreach ($k in $keys) { [T]::Key($k, $true) } }
+  $cx = ($left[0] + $left[2]) / 2; $cy = ($left[1] + $left[3]) / 2; [void][T]::SetCursorPos($cx, $cy)
+  Check 'no tabs in the middle of a pane' (Soon { !(Strip) })
+  $corner = { $s = Strip; if ($s) { $r = [T]::Frame($s); $r.L -eq $left[0] -and $r.T -eq $left[1] } }
+  Check 'holding Win+Shift shows them in the corner' (Hold $WIN, $SHIFT $corner)
+  Check 'letting go hides them' (Soon { !(Strip) })
+  Check 'and does not open the Start menu' ([T]::GetForegroundWindow() -eq $wins.A)
+  [void][T]::SetCursorPos($rtop[0] + 200, $rtop[1] + 200)
+  Check 'a pane with one window shows none' (!(Hold $WIN, $SHIFT { Strip }))
+  [void][T]::SetCursorPos($cx, $cy); $ctl = Join-Path (Split-Path $Exe) ghostctl.exe
+  Set-Content $env:GHOSTPANE_CONFIG 'update_check=false', 'next-tab=ctrl+alt+n'; & $ctl reload
+  Check 'other keys in the settings: those show them' (Hold $CTRL, $ALT $corner)
+  Check 'and Win+Shift no longer does' ((Soon { !(Strip) }) -and !(Hold $WIN, $SHIFT { Strip }))
+  Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'; & $ctl reload; Focus A
   Start-Sleep 2
   Focus B; Press $WIN, $SHIFT, 0x58;        $f = Frame B; Check 'close pane releases B' ($f[2] - $f[0] -lt 800) "B $f"
 
@@ -147,7 +165,7 @@ try {
   foreach ($k in $WIN, $SHIFT, $CTRL, $ALT) { [T]::Key($k, $true) }
   [T]::Drop()
   if ($gp -and !$gp.HasExited) { $gp.Kill() }
-  if ($env:GHOSTPANE_CONFIG) { Remove-Item $env:GHOSTPANE_CONFIG }
+  if ($env:GHOSTPANE_CONFIG) { Remove-Item $env:GHOSTPANE_CONFIG; Remove-Item $env:GHOSTPANE_DATA -Recurse -EA SilentlyContinue }
   $procs | ? { !$_.HasExited } | % { $_.Kill() }
 }
 "$fails failed"; exit $fails

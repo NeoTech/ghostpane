@@ -90,6 +90,7 @@ jobs:
             digest = 'sha256:' + (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
           }
           [ordered]@{ tag_name = "v$env:VERSION"; assets = @($asset) } | ConvertTo-Json -Depth 5 | Tee-Object dist\latest.json
+          Copy-Item target\release\ghostpane.pdb dist
 
       - uses: actions/upload-artifact@v7
         with:
@@ -97,11 +98,29 @@ jobs:
           path: |
             dist/*-setup.exe
             dist/latest.json
+            dist/ghostpane.pdb
           if-no-files-found: error
+
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [crash, cli, smoke, desktops, arrange]
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: cargo build --release --locked
+      - name: Test with real windows
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\${{ matrix.suite }}.ps1
+          if ($LASTEXITCODE) { throw 'failed' }
 
   publish:
     if: github.ref_type == 'tag'
-    needs: installer
+    needs: [installer, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -112,4 +131,4 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" ./*-setup.exe ./latest.json --repo "$GITHUB_REPOSITORY" --title "Ghostpane $GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: gh release create "$GITHUB_REF_NAME" ./*-setup.exe ./latest.json ./ghostpane.pdb --repo "$GITHUB_REPOSITORY" --title "Ghostpane $GITHUB_REF_NAME" --generate-notes --verify-tag

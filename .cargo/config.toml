@@ -1,3 +1,5 @@
 # Link the C runtime in, so the programs run without the Visual C++ redistributable.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static",
+    # Name the .pdb without its folder, which can contain a user name.
+    "-C", "link-arg=/PDBALTPATH:%_PDB%"]

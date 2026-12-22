@@ -33,7 +33,7 @@ function WaitFor($pattern, $seconds) {
 try {
   if (Get-Process ghostpane -EA SilentlyContinue) { throw 'Ghostpane is already running, quit it first' }
   New-Item -ItemType Directory "$work\www" | Out-Null
-  $env:GHOSTPANE_CONFIG = "$work\conf"; Set-Content $env:GHOSTPANE_CONFIG 'update_check=true'
+  $env:GHOSTPANE_DATA = "$work\data"; $env:GHOSTPANE_CONFIG = "$work\conf"; Set-Content $env:GHOSTPANE_CONFIG 'update_check=true'
   Build 9.9.9; Build 0.0.1
   $server = Start-Job -ArgumentList $port, "$work\www" {
     param($port, $www)
@@ -94,6 +94,6 @@ try {
   Start-Sleep -m 500
   Remove-Item $work -Recurse -Force -EA SilentlyContinue
   Remove-Item (Join-Path ([IO.Path]::GetTempPath()) 'ghostpane-9.9.9-setup.exe') -EA SilentlyContinue
-  $env:GHOSTPANE_TEST_API = $env:GHOSTPANE_TEST_VERSION = $env:GHOSTPANE_CONFIG = $null
+  $env:GHOSTPANE_TEST_API = $env:GHOSTPANE_TEST_VERSION = $env:GHOSTPANE_CONFIG = $env:GHOSTPANE_DATA = $null
 }
 "$fails failed"; exit $fails

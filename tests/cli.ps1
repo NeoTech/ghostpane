@@ -15,7 +15,7 @@ public static class W {
 '@
 [void][W]::SetProcessDpiAwarenessContext([IntPtr](-4))
 # Its own settings file, and your startup entry is put back at the end.
-$conf = [IO.Path]::GetTempFileName(); $env:GHOSTPANE_CONFIG = $conf
+$env:GHOSTPANE_DATA = "$env:TEMP\gp-data-$PID"; $conf = [IO.Path]::GetTempFileName(); $env:GHOSTPANE_CONFIG = $conf
 function Settings($line) { Set-Content $conf 'update_check=false', $line }; Settings ''
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 function Startup { (Get-ItemProperty $run).Ghostpane }

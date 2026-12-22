@@ -194,6 +194,18 @@ fn parse(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Config {
     Config { gap, start_with_windows, update_check, bindings, keys, errors }
 }
 
+impl Config {
+    /// The modifiers of the shortcut that switches tabs. Holding them shows the tabs.
+    /// 0 when both of those shortcuts are off.
+    pub fn tab_modifiers(&self) -> u8 {
+        let of = |next| {
+            let is_it = |b: &&Binding| ACTIONS[b.action].1 == Action::Tab(next);
+            self.bindings.iter().find(is_it).map(|b| b.mods)
+        };
+        of(true).or(of(false)).unwrap_or(0)
+    }
+}
+
 fn default_text() -> String {
     let mut s = String::from(
         "# Ghostpane settings. Choose \"Reload settings\" in the tray menu after editing.\n\
@@ -284,6 +296,14 @@ mod tests {
         assert_eq!(c.bindings.len(), ACTIONS.len());
         assert_eq!(c.bindings[0], Binding { mods: WIN | SHIFT, vk: VK_OEM_102, action: 0 });
         assert_eq!(c.bindings[1].vk, VK_OEM_MINUS);
+    }
+
+    #[test]
+    fn tabs_show_with_the_modifiers_in_the_settings() {
+        assert_eq!(parse("", iso).tab_modifiers(), WIN | SHIFT);
+        assert_eq!(parse("next-tab = ctrl+alt+n", iso).tab_modifiers(), CTRL | ALT);
+        assert_eq!(parse("next-tab = none", iso).tab_modifiers(), WIN | SHIFT);
+        assert_eq!(parse("next-tab = none\nprevious-tab = none", iso).tab_modifiers(), 0);
     }
 
     #[test]
