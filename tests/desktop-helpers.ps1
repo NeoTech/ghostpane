@@ -14,6 +14,12 @@ public static class D {
   [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e);
   [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int s);
   [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int s);
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string c, string t);
+  public static IntPtr[] Visible(string c) {
+    var all = new System.Collections.Generic.List<IntPtr>(); var h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, c, null)) != IntPtr.Zero) if (IsWindowVisible(h)) all.Add(h);
+    return all.ToArray();
+  }
   public static string Frame(IntPtr h) { R r; DwmGetWindowAttribute(h, 9, out r, 16); return r.L + "," + r.T + "," + r.Rt + "," + r.B; }
   [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
   interface IProvider { [return: MarshalAs(UnmanagedType.IUnknown)] object QueryService(ref Guid s, ref Guid i); }

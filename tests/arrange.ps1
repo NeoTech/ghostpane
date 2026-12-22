@@ -66,6 +66,14 @@ try {
   [void][D]::SetCursorPos($cx, $cy); Check 'the strip goes away' (Until { !(Popup GhostpaneTabs) })
   $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; Shot panes @($a.Left, $a.Top, $a.Right, $a.Bottom)
 
+  # The split buttons, on a layout that shows off both kinds.
+  Focus '1'; Ctl arrange --pattern main-left --window $prefix; Start-Sleep -m 900
+  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 24, ($a.Top + $a.Bottom) / 2)
+  [D]::Key($WIN, $false); [D]::Key($SHIFT, $false); Check 'split buttons on all three panes' (Until { [D]::Visible('GhostpaneSplit').Count -eq 3 })
+  [void][D]::SetCursorPos($a.Left + ($a.Right - $a.Left) / 3 - 26, ($a.Top + $a.Bottom) / 2); Start-Sleep -m 900
+  Shot split @($a.Left, $a.Top, $a.Right, $a.Bottom); [D]::Key($SHIFT, $true); [D]::Key($WIN, $true)
+  Ctl arrange --pattern 2x2 --window $prefix; Holds 'and back to four panes' 5 4
+
   # The popup.
   $w = Arranger; Drag $w 40 90 145 90; Drag $w 460 100 520 100; Drag $w 40 90 145 145; Start-Sleep -m 100
   Shot arranger (Rect $w); [D]::Key(0x1B, $false); [D]::Key(0x1B, $true)

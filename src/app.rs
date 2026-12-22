@@ -5,10 +5,11 @@ use crate::config::{Action, ACTIONS};
 use crate::desktop::{self, Id, Task};
 use crate::overlay::{Overlay, Shape};
 use crate::pattern::{self, Pattern, MAX_COLUMNS, MAX_ROWS, PRESETS};
+use crate::splitter::{Splitter, Target, AXES};
 use crate::tabs::Strip;
 use crate::tree::{neighbor, Axis, Dir, PaneId, Rect, Tree, MIN_PANE};
 use crate::{crash, hooks, tray, win};
-use crate::{TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_SAVE, TIMER_SETTLE, TIMER_TABS};
+use crate::{TIMER_DESKTOP, TIMER_DRAG, TIMER_HIDE, TIMER_HOLD, TIMER_SAVE, TIMER_SETTLE, TIMER_TABS};
 use std::collections::HashMap;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LBUTTON};
@@ -26,6 +27,9 @@ const TAB_REST_TICKS: i32 = 3;
 /// The same while holding the keys: long enough not to flash with every shortcut.
 const TAB_HOLD_TICKS: i32 = 2;
 const TAB_LEAVE_TICKS: i32 = 3;
+const HOLD_TICK_MS: u32 = 50;
+/// How long to hold the keys for the split buttons, longer than for any shortcut.
+const SPLIT_HOLD_TICKS: i32 = 6;
 /// How long the strip stays after switching tabs with the keyboard.
 const TAB_SHOW_TICKS: i32 = 12;
 /// How far below a pane's top edge the mouse may be, in pixels.
@@ -162,7 +166,12 @@ pub struct App {
     hover: i32,
     watching_tabs: bool,
     /// Holding these shows the tabs of the pane under the mouse. 0 for never.
-    pub tab_modifiers: u8,
+    tab_modifiers: u8,
+    /// Holding these shows the split buttons. 0 for never.
+    split_modifiers: u8,
+    splitter: Splitter,
+    /// Ticks that they have been held.
+    hold: i32,
     /// Whether changes are waiting to be saved, and what was saved last.
     save_due: bool,
     saved: String,
@@ -188,11 +197,19 @@ impl App {
             hover: 0,
             watching_tabs: false,
             tab_modifiers: 0,
+            split_modifiers: 0,
+            splitter: Splitter::new(hwnd),
+            hold: 0,
             save_due: false,
             saved: String::new(),
         };
         app.refresh_monitors();
         app
+    }
+
+    pub fn set_modifiers(&mut self, [tab, split]: [u8; 2]) {
+        self.tab_modifiers = tab;
+        self.split_modifiers = split;
     }
 
     pub fn set_gap(&mut self, gap: i32) {
@@ -459,7 +476,8 @@ impl App {
                 return None;
             };
             // Not when something else covers the pane.
-            stack.position(win::at(look)).map(|_| pane)
+            let window = win::at(look);
+            (stack.position(window).is_some() || self.splitter.owns(window)).then_some(pane)
         });
         if let Some((pane, strip)) = self.strip.shown() {
             if let Some(other) = over.filter(|&o| held && o != pane) {
@@ -574,7 +592,7 @@ impl App {
     }
 
     pub fn on_timer(&mut self, id: usize) {
-        if id != TIMER_DRAG && id != TIMER_TABS {
+        if !matches!(id, TIMER_DRAG | TIMER_TABS | TIMER_HOLD) {
             unsafe { KillTimer(self.hwnd, id) };
         }
         match id {
@@ -587,6 +605,7 @@ impl App {
             TIMER_DRAG => self.drag_tick(),
             TIMER_TABS => self.tab_tick(),
             TIMER_SAVE => self.save(),
+            TIMER_HOLD => self.hold_tick(),
             _ => {}
         }
     }
@@ -910,25 +929,81 @@ impl App {
             Some(h) if !self.selecting() => self.pane_under(h),
             _ => self.current(),
         };
-        let Some((_, r)) = self.panes().into_iter().find(|p| p.0 == pane) else { return };
-        let length = if axis == Axis::Columns { r.w() } else { r.h() };
-        if length < 2 * MIN_PANE {
-            return;
-        }
         let was_empty = !self.docked.contains_key(&pane);
-        let new = self.next_id;
-        self.next_id += 1;
-        self.zoomed = None;
-        if let Some(m) = self.monitor_of(pane) {
-            m.tree.split(pane, axis, new);
-        }
-        self.active = new;
+        let Some(new) = self.split_pane(pane, axis) else { return };
         if let Some(h) = floating {
             if self.dock(h, if was_empty { pane } else { new }) {
                 self.active = new;
             }
         }
         self.apply();
+    }
+
+    /// Halves a pane and selects the new, empty half. None if it is too small.
+    fn split_pane(&mut self, pane: PaneId, axis: Axis) -> Option<PaneId> {
+        let (_, r) = self.panes().into_iter().find(|p| p.0 == pane)?;
+        if !splittable(r, axis) {
+            return None;
+        }
+        let new = self.next_id;
+        self.next_id += 1;
+        self.zoomed = None;
+        self.monitor_of(pane)?.tree.split(pane, axis, new);
+        self.active = new;
+        Some(new)
+    }
+
+    /// A split button was clicked.
+    pub fn split_clicked(&mut self, axis: usize, pane: PaneId) {
+        if self.split_pane(pane, AXES[axis.min(1)]).is_some() {
+            self.apply();
+            self.flash();
+            if self.splitter.visible() {
+                self.show_splitter(); // For the new panes, and above what flashes.
+            }
+        }
+    }
+
+    /// A modifier key went down.
+    pub fn hold_start(&mut self) {
+        self.hold = 0;
+        self.timer(TIMER_HOLD, HOLD_TICK_MS);
+    }
+
+    /// Shows the split buttons while their keys are held, and stops once all are up.
+    fn hold_tick(&mut self) {
+        if self.drag.is_none() && hooks::only_held(self.split_modifiers) {
+            self.hold += 1;
+            if self.hold == SPLIT_HOLD_TICKS {
+                self.sync_desktop();
+                // Letting go of Win should not open the Start menu now.
+                hooks::mask_start_menu();
+            }
+            if self.hold >= SPLIT_HOLD_TICKS {
+                self.show_splitter();
+            }
+            return;
+        }
+        self.hold = 0;
+        self.splitter.hide();
+        if hooks::modifiers() == 0 {
+            unsafe { KillTimer(self.hwnd, TIMER_HOLD) };
+            hooks::rearm();
+        }
+    }
+
+    fn show_splitter(&mut self) {
+        let mut panes = self.panes();
+        panes.retain(|p| self.zoomed.is_none_or(|z| z == p.0));
+        let target = |(pane, r): (PaneId, Rect)| {
+            let can = AXES.map(|axis| splittable(r, axis));
+            if can == [false; 2] {
+                return None;
+            }
+            Some(Target { pane, rect: self.target(pane)?, can })
+        };
+        let targets = panes.into_iter().filter_map(target).collect();
+        self.splitter.show(targets);
     }
 
     /// Docks the focused window: in the selected pane if that is empty, else in
@@ -1051,6 +1126,11 @@ impl App {
         }
         self.apply();
     }
+}
+
+/// Whether both halves of a pane would be large enough.
+fn splittable(r: Rect, axis: Axis) -> bool {
+    (if axis == Axis::Columns { r.w() } else { r.h() }) >= 2 * MIN_PANE
 }
 
 /// Divides windows over the panes of the monitors that are present.

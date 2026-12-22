@@ -118,8 +118,13 @@ jobs:
       - name: Test with real windows
         shell: pwsh
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\${{ matrix.suite }}.ps1
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\${{ matrix.suite }}.ps1 ${{ matrix.suite == 'arrange' && '-Shots (New-Item -ItemType Directory shots).FullName' || '' }}
           if ($LASTEXITCODE) { throw 'failed' }
+      - if: matrix.suite == 'arrange'
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: shots
 
   publish:
     if: github.ref_type == 'tag'

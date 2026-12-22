@@ -18,6 +18,7 @@ mod ipc;
 mod overlay;
 mod pattern;
 mod popup;
+mod splitter;
 mod tabs;
 mod tray;
 mod tree;
@@ -48,6 +49,8 @@ pub const MSG_DESKTOP: u32 = WM_APP + 7;
 pub const MSG_TAB: u32 = WM_APP + 8;
 pub const MSG_ARRANGER: u32 = WM_APP + 9;
 pub const MSG_ARRANGE: u32 = WM_APP + 10;
+pub const MSG_HOLD: u32 = WM_APP + 11;
+pub const MSG_SPLIT: u32 = WM_APP + 12;
 
 pub const TIMER_SETTLE: usize = 1;
 pub const TIMER_HIDE: usize = 2;
@@ -66,6 +69,7 @@ const TIMER_UPDATE: usize = 5;
 pub const TIMER_DESKTOP: usize = 6;
 pub const TIMER_TABS: usize = 7;
 pub const TIMER_SAVE: usize = 8;
+pub const TIMER_HOLD: usize = 9;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -87,9 +91,9 @@ fn with_app(f: impl FnOnce(&mut App)) {
 
 /// Reloads the settings. Returns what is wrong with them, if anything.
 fn reload(hwnd: HWND) -> Vec<String> {
-    let (gap, tab_modifiers, errors) = load_config(hwnd);
+    let (gap, modifiers, errors) = load_config(hwnd);
     with_app(|a| {
-        a.tab_modifiers = tab_modifiers;
+        a.set_modifiers(modifiers);
         a.set_gap(gap);
         a.flash();
     });
@@ -170,6 +174,7 @@ fn note(msg: u32, w: WPARAM, l: LPARAM) {
         },
         MSG_TAB => ("tab clicked, window", l),
         MSG_ARRANGER => ("arranger", 0),
+        MSG_SPLIT => ("split clicked, pane", l),
         MSG_SHORTCUTS => ("shortcut list", 0),
         MSG_TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => ("tray icon", l),
         WM_COPYDATA => ("ghostctl", 0),
@@ -181,10 +186,10 @@ fn note(msg: u32, w: WPARAM, l: LPARAM) {
 }
 
 /// Applies the settings. Returns what the app needs, the gap and the modifiers that
-/// show tabs, and what is wrong with the file.
-fn load_config(hwnd: HWND) -> (i32, u8, Vec<String>) {
+/// show tabs and split buttons, and what is wrong with the file.
+fn load_config(hwnd: HWND) -> (i32, [u8; 2], Vec<String>) {
     let (mut config, first_run) = config::load();
-    let tab_modifiers = config.tab_modifiers();
+    let modifiers = [config.tab_modifiers(), config.split_modifiers()];
     if config.start_with_windows.is_some_and(|on| !(on && tray::autostart()) && !tray::set_autostart(on)) {
         config.errors.push("could not change the Windows startup entry".into());
     }
@@ -206,7 +211,7 @@ fn load_config(hwnd: HWND) -> (i32, u8, Vec<String>) {
         tray::notify(hwnd, "Ghostpane is running", &text);
     }
     KEYS.set(config.keys);
-    (config.gap, tab_modifiers, config.errors)
+    (config.gap, modifiers, config.errors)
 }
 
 fn show_shortcuts() {
@@ -271,6 +276,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
         MSG_EVENT => with_app(|a| a.on_event(w as u32, l as HWND)),
         MSG_DESKTOP => with_app(App::desktop_done),
         MSG_TAB => win::focus(l as HWND),
+        MSG_HOLD => with_app(App::hold_start),
+        MSG_SPLIT => with_app(|a| a.split_clicked(w, l as u32)),
         MSG_ARRANGER => open_arranger(hwnd),
         MSG_ARRANGE => {
             if let Some((mode, pattern)) = arranger::choice() {
@@ -393,9 +400,9 @@ fn main() {
             return;
         }
         tray::update(hwnd);
-        let (gap, tab_modifiers, _) = load_config(hwnd);
+        let (gap, modifiers, _) = load_config(hwnd);
         let mut app = App::new(hwnd, overlay::Overlay::new(instance), gap);
-        app.tab_modifiers = tab_modifiers;
+        app.set_modifiers(modifiers);
         APP.set(Some(app));
         if let Some(old) = saved::take() {
             if try_app(|a| a.recover(&old)) == Some(true) {

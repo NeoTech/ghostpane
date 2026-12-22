@@ -4,10 +4,10 @@
 //! passes straight through and nothing is stored.
 
 use crate::config::{Action, Binding, ACTIONS, ALT, CTRL, SHIFT, WIN};
-use crate::{MSG_ACTION, MSG_EVENT};
+use crate::{MSG_ACTION, MSG_EVENT, MSG_HOLD};
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -51,6 +51,9 @@ pub fn modifiers() -> u8 {
     mods
 }
 
+/// A key code that Windows assigns to nothing.
+const MASK_KEY: u16 = 0xE8;
+
 /// Windows opens the Start menu when Win goes down and up with nothing between.
 /// We hide the key that was between, so send an unassigned one in its place.
 pub fn mask_start_menu() {
@@ -58,10 +61,46 @@ pub fn mask_start_menu() {
         let mut inputs: [INPUT; 2] = zeroed();
         for (i, flags) in [0, KEYEVENTF_KEYUP].into_iter().enumerate() {
             inputs[i].r#type = INPUT_KEYBOARD;
-            inputs[i].Anonymous.ki.wVk = 0xE8;
+            inputs[i].Anonymous.ki.wVk = MASK_KEY;
             inputs[i].Anonymous.ki.dwFlags = flags;
         }
         SendInput(2, inputs.as_ptr(), size_of::<INPUT>() as i32);
+    }
+}
+
+/// Set while the main window watches the modifiers, see `rearm`.
+static WATCHED: AtomicBool = AtomicBool::new(false);
+/// Whether another key went down since the first modifier did.
+static OTHER_KEY: AtomicBool = AtomicBool::new(false);
+
+/// Whether exactly these modifiers are held, and nothing was pressed along with them.
+pub fn only_held(mods: u8) -> bool {
+    mods != 0 && modifiers() == mods && !OTHER_KEY.load(Ordering::Relaxed)
+}
+
+/// Asks for a new MSG_HOLD when a modifier goes down again.
+pub fn rearm() {
+    WATCHED.store(false, Ordering::Relaxed);
+}
+
+/// Tells the main window when a modifier goes down, so that it need not keep looking.
+fn watch_modifiers(vk: u16) {
+    let is_modifier = matches!(
+        vk,
+        VK_LWIN | VK_RWIN | VK_SHIFT | VK_LSHIFT | VK_RSHIFT | VK_CONTROL | VK_LCONTROL
+            | VK_RCONTROL | VK_MENU | VK_LMENU | VK_RMENU
+    );
+    if !is_modifier {
+        if vk != MASK_KEY {
+            OTHER_KEY.store(true, Ordering::Relaxed);
+        }
+        return;
+    }
+    if modifiers() == 0 {
+        OTHER_KEY.store(false, Ordering::Relaxed);
+    }
+    if !WATCHED.swap(true, Ordering::Relaxed) {
+        post(MSG_HOLD, 0, 0);
     }
 }
 
@@ -98,6 +137,9 @@ unsafe extern "system" fn keyboard(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = &*(l as *const KBDLLHOOKSTRUCT);
         let down = matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if down {
+            watch_modifiers(info.vkCode as u16);
+        }
         if on_key(info.vkCode as u16, down) {
             return 1;
         }

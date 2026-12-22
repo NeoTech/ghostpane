@@ -22,6 +22,16 @@ try {
     elseif ($k -lt 44) { $c = 'arrange', '--pattern', (Pick @('1x1', '2x2', '3x1', '6x4', 'main-left', 'center')) }
     elseif ($k -lt 46) { $c = 'collect', '--pattern', (Pick @('1x1', '2x1', '2x2')) }
     elseif ($k -lt 47 -and @(All).Count -lt 8) { $c = 'spread', '--pattern', '2x1' }
+    elseif ($k -lt 50 -and (Mine)) {
+      # Holds the keys and clicks some split buttons.
+      $c = 'mouse', 'split'; [D]::Key(0x5B, $false); [D]::Key(0x10, $false); Start-Sleep -m 420
+      foreach ($i in 0..$rnd.Next(3)) {
+        $b = [D]::Visible('GhostpaneSplit'); if (!$b.Count) { break }
+        $r = [int[]]([D]::Frame((Pick $b)) -split ','); [void][D]::SetCursorPos($r[0] + $rnd.Next([math]::Max(1, $r[2] - $r[0])), $r[1] + 20)
+        if ($b -contains [D]::At($r[0] + 20, $r[1] + 20)) { [D]::Mouse($true); [D]::Mouse($false) }
+      }
+      [D]::Key(0x10, $true); [D]::Key(0x5B, $true)
+    }
     elseif ($k -lt 60) {
       # The mouse on the top edge of some pane, and sometimes a click on the tabs there.
       $r = (Pick @(& "$Bin\ghostctl.exe" list 2>$null)) -split "`t"; if ($r.Count -lt 3) { continue }

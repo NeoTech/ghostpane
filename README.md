@@ -73,6 +73,16 @@ the `next-tab` shortcut in the settings, hold the modifier keys of that one inst
 
 ![Tabs at the top of a pane](docs/tabs.png)
 
+## Splitting with the mouse
+
+Hold Win+Shift for a moment and every pane shows two buttons in its middle: one splits it
+side by side, the other top and bottom. They stay while you hold the keys, so you can click
+several in a row to set up a screen. Any other key hides them.
+
+![Split buttons on three panes](docs/split.png)
+
+If you change the `split-vertical` shortcut in the settings, hold its modifier keys instead.
+
 ## Arranging many windows
 
 Win+Shift+G, or *Arrange windows* in the tray menu, opens the arranger. Drag over the

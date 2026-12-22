@@ -1,6 +1,6 @@
 [package]
 name = "ghostpane"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 default-run = "ghostpane"
 license = "Apache-2.0"

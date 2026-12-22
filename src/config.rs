@@ -195,14 +195,20 @@ fn parse(text: &str, lookup: impl Fn(char) -> Option<u16>) -> Config {
 }
 
 impl Config {
-    /// The modifiers of the shortcut that switches tabs. Holding them shows the tabs.
-    /// 0 when both of those shortcuts are off.
+    /// The modifiers of the first of these shortcuts that is on. 0 when all are off.
+    fn modifiers(&self, actions: [Action; 2]) -> u8 {
+        let of = |a| self.bindings.iter().find(|b| ACTIONS[b.action].1 == a).map(|b| b.mods);
+        actions.into_iter().find_map(of).unwrap_or(0)
+    }
+
+    /// Holding these shows the tabs.
     pub fn tab_modifiers(&self) -> u8 {
-        let of = |next| {
-            let is_it = |b: &&Binding| ACTIONS[b.action].1 == Action::Tab(next);
-            self.bindings.iter().find(is_it).map(|b| b.mods)
-        };
-        of(true).or(of(false)).unwrap_or(0)
+        self.modifiers([Action::Tab(true), Action::Tab(false)])
+    }
+
+    /// Holding these shows the split buttons.
+    pub fn split_modifiers(&self) -> u8 {
+        self.modifiers([Action::Split(Axis::Columns), Action::Split(Axis::Rows)])
     }
 }
 
@@ -303,6 +309,8 @@ mod tests {
         assert_eq!(parse("", iso).tab_modifiers(), WIN | SHIFT);
         assert_eq!(parse("next-tab = ctrl+alt+n", iso).tab_modifiers(), CTRL | ALT);
         assert_eq!(parse("next-tab = none", iso).tab_modifiers(), WIN | SHIFT);
+        assert_eq!(parse("next-tab = ctrl+alt+n", iso).split_modifiers(), WIN | SHIFT);
+        assert_eq!(parse("split-vertical = ctrl+alt+n", iso).split_modifiers(), CTRL | ALT);
         assert_eq!(parse("next-tab = none\nprevious-tab = none", iso).tab_modifiers(), 0);
     }
 

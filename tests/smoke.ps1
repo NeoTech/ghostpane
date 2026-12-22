@@ -23,6 +23,12 @@ public static class T {
   [DllImport("user32")] public static extern void mouse_event(uint f, int x, int y, int d, UIntPtr e);
   [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("dwmapi")] public static extern int DwmGetWindowAttribute(IntPtr h, int a, out R r, int s);
+  [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr p, IntPtr after, string c, string t);
+  public static IntPtr[] Visible(string c) {
+    var all = new System.Collections.Generic.List<IntPtr>(); var h = IntPtr.Zero;
+    while ((h = FindWindowEx(IntPtr.Zero, h, c, null)) != IntPtr.Zero) if (IsWindowVisible(h)) all.Add(h);
+    return all.ToArray();
+  }
   public static R Frame(IntPtr h) { R r; DwmGetWindowAttribute(h, 9, out r, 16); return r; }
   public static void Key(int vk, bool up) {
     uint f = (uint)(up ? 2 : 0); if ((vk >= 0x21 && vk <= 0x28) || vk == 0x5B) f |= 1;
@@ -155,6 +161,36 @@ try {
   Check 'and the focus goes back' ([T]::GetForegroundWindow() -eq $wins.A)
   Press $WIN, $SHIFT, 0x48; Focus B; Start-Sleep -m 200
   Check 'clicking away closes it and keeps the new focus' ([T]::FindWindow('GhostpaneHelp', [NullString]::Value) -eq [IntPtr]::Zero -and [T]::GetForegroundWindow() -eq $wins.B)
+
+  # Holding Win+Shift also shows split buttons on every pane, which can be clicked in a row.
+  # Each pair is a window with the two buttons side by side, in the middle of its pane.
+  function List { @(& $ctl list) | % { $c = $_ -split "`t"; [pscustomobject]@{ Id = $c[0]; R = [int[]]($c[2] -split ','); W = $c[3] } } }
+  function Buttons { @([T]::Visible('GhostpaneSplit') | % { $r = [T]::Frame($_); [pscustomobject]@{ X = ($r.L + $r.Rt) / 2; Y = ($r.T + $r.B) / 2; W = $r.Rt - $r.L } }) }
+  function Centered { $b = Buttons; $p = @(List | sort Id -Unique); $b.Count -eq $p.Count -and !($p | ? { $q = $_.R; !($b | ? { [math]::Abs($_.X - ($q[0] + $q[2]) / 2) -le 1 -and [math]::Abs($_.Y - ($q[1] + $q[3]) / 2) -le 1 }) }) }
+  # Clicks the first or second button of the pane with this window.
+  function Split($name, $side) {
+    $q = (List | ? { $_.W -eq ('0x{0:x}' -f [long]$wins[$name]) }).R; $x = ($q[0] + $q[2]) / 2; $y = ($q[1] + $q[3]) / 2
+    $b = Buttons | sort { [math]::Abs($_.X - $x) + [math]::Abs($_.Y - $y) } | select -First 1
+    [void][T]::SetCursorPos($b.X + $side * $b.W / 4, $b.Y); Start-Sleep -m 80; [T]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -m 30; [T]::Drop()
+  }
+  $q = @(List | sort Id -Unique); $n = $q.Count; $w = (Frame A)[2] - (Frame A)[0]
+  Focus A; Check 'no split buttons without the keys' (!(Buttons))
+  [T]::Key($WIN, $false); [T]::Key($SHIFT, $false)
+  Check 'holding Win+Shift shows split buttons on every pane' ($n -eq 2 -and (Soon { Centered })) "$n panes, $(@(Buttons).Count) buttons"
+  Split A -1; Check 'clicking the first splits side by side' (Soon { @(List | sort Id -Unique).Count -eq $n + 1 -and [math]::Abs((Frame A)[2] - (Frame A)[0] - ($w - $g) / 2) -le 1 }) "A $(Frame A)"
+  Check 'the new pane has buttons too' (Soon { Centered }) "$(@(Buttons).Count) buttons"
+  $tall = (Frame A)[3] - (Frame A)[1]
+  Split A 1; Check 'clicking the second splits top and bottom, keys still held' (Soon { @(List | sort Id -Unique).Count -eq $n + 2 -and [math]::Abs((Frame A)[3] - (Frame A)[1] - ($tall - $g) / 2) -le 1 }) "A $(Frame A)"
+  [T]::Key($SHIFT, $true); [T]::Key($WIN, $true)
+  Check 'letting go hides them' (Soon { !(Buttons) }); Check 'the focus stayed where it was' ([T]::GetForegroundWindow() -eq $wins.A)
+  [T]::Key($WIN, $false); [T]::Key($SHIFT, $false); $shown = Soon { Buttons }
+  [T]::Key(0x51, $false); [T]::Key(0x51, $true); Check 'any other key hides them' ($shown -and (Soon { !(Buttons) }))
+  Start-Sleep -m 600; Check 'until the keys are pressed again' (!(Buttons))
+  [T]::Key($SHIFT, $true); [T]::Key($WIN, $true)
+  Set-Content $env:GHOSTPANE_CONFIG 'update_check=false', 'split-vertical=ctrl+alt+n'; & $ctl reload; Focus A
+  Check 'other keys in the settings: those show them' (Hold $CTRL, $ALT { Buttons })
+  Check 'and Win+Shift no longer does' ((Soon { !(Buttons) }) -and !(Hold $WIN, $SHIFT { Buttons }))
+  Focus A
 
   $pos = Frame A
   [void][T]::PostMessage([T]::FindWindow('Ghostpane', [NullString]::Value), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); Start-Sleep -m 700
