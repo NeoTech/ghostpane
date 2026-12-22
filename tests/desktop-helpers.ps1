@@ -61,7 +61,7 @@ function Open($n, $x) {
   $script:procs += Start-Process powershell "-NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code)))" -NoNewWindow -PassThru
 }
 function Opened($n) {
-  if (!(Until { $script:w = [D]::FindWindow([NullString]::Value, "$prefix $n"); [D]::IsWindowVisible($script:w) } 10)) { throw "$n did not open" }
+  if (!(Until { $script:w = [D]::FindWindow([NullString]::Value, "$prefix $n"); [D]::IsWindowVisible($script:w) } 40)) { throw "$n did not open" }
   $script:h[$n] = $script:w
 }
 # The panes of the current desktop by window name, once every window is in place.

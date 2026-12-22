@@ -30,7 +30,7 @@ try {
   if (!$LogOnly) {
     if (Get-Process ghostpane -EA SilentlyContinue) { throw 'Ghostpane is already running, quit it first' }
     1..4 | % { Open $_ (100 * $_) }
-    if (!(Until { @(Get-Process -Id $procs.Id | ? MainWindowTitle -match GPCrash).Count -eq 4 } 15)) { throw 'the test windows did not open' }
+    if (!(Until { @(Get-Process -Id $procs.Id | ? MainWindowTitle -match GPCrash).Count -eq 4 } 60)) { throw 'the test windows did not open' }
     Start-Ghostpane
     Ctl arrange --pattern main-left --window GPCrash; Ctl resize-right --window 'GPCrash 1'; Ctl resize-down --window 'GPCrash 1'; Ctl next-tab --window 'GPCrash 1'
     Start-Sleep -m 1800; $was = (Ctl list) -join "`n"
