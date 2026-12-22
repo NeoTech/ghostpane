@@ -39,9 +39,11 @@ try {
     $gp.Kill(); $gp.WaitForExit(); Start-Ghostpane; $now = (Ctl list) -join "`n"
     Check 'after a crash everything is back' ($now -eq $was -and $was -match 'GPCrash 4') "was:`n$was`nnow:`n$now"
     Start-Sleep -m 1500
-    $n = [regex]::Match($was, '(?m)^3\s.*GPCrash (\d)').Groups[1].Value
+    # A pane with one window. Which one has two depends on the order they opened in.
+    $line = ($was -split "`n" | group { ($_ -split "`t")[0] } | ? Count -eq 1 | select -First 1).Group[0]
+    $pane = ($line -split "`t")[0]; $n = [regex]::Match($line, 'GPCrash (\d)').Groups[1].Value
     $gp.Kill(); $gp.WaitForExit(); $q = $procs[[int]$n - 1]; $q.Kill(); $q.WaitForExit(); Start-Ghostpane; $now = @(Ctl list)
-    Check 'a window that is gone leaves its pane empty' (($now -match '^3\s').Count -eq 1 -and ($now -match '^3\s') -match '\t-\t' -and ($now -match 'GPCrash').Count -eq 3) ($now -join "`n")
+    Check 'a window that is gone leaves its pane empty' (@($now -match "^$pane\s").Count -eq 1 -and @($now -match "^$pane\s")[0] -match '\t-\t' -and ($now -match 'GPCrash').Count -eq 3) "closed $n in pane $pane, was:`n$was`nnow:`n$($now -join "`n")"
     Ctl quit; [void]$gp.WaitForExit(5000)
     Check 'closing normally forgets the panes' (!(Test-Path $layout)); Check 'and says so in the log' ((Get-Content $log)[-1] -match 'closed: as asked')
     Start-Ghostpane; Check 'so the next start is a fresh one' (@(Ctl list).Count -eq 1)
