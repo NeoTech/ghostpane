@@ -114,7 +114,7 @@ fn paint(hwnd: HWND) {
             let (bold, plain) = (Font::new(scale(13), true), Font::new(scale(13), false));
             for (i, (_, title)) in v.items.iter().enumerate() {
                 let l = scale(PAD) + v.tab * i as i32;
-                let r = Rect::new(l, scale(PAD), l + v.tab, scale(HEIGHT - PAD));
+                let r = Rect::new(l + scale(2), scale(PAD), l + v.tab - scale(2), scale(HEIGHT - PAD));
                 let front = i == v.front;
                 if v.hover == Some(i) || front {
                     let back = if front { popup::RAISED } else { popup::HOVER };
