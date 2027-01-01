@@ -33,12 +33,16 @@ try {
       [D]::Key(0x10, $true); [D]::Key(0x5B, $true)
     }
     elseif ($k -lt 60) {
-      # The mouse on the top edge of some pane, and sometimes a click on the tabs there.
+      # Holds the keys over some pane, and sometimes clicks the tabs there.
       $r = (Pick @(& "$Bin\ghostctl.exe" list 2>$null)) -split "`t"; if ($r.Count -lt 3) { continue }
       $r = [int[]]($r[2] -split ','); $c = 'mouse', $r[0], $r[1]
-      [void][D]::SetCursorPos($r[0] + $rnd.Next(300), $r[1] + 2); Start-Sleep -m (Pick @(0, 100, 450))
+      [void][D]::SetCursorPos($r[0] + $rnd.Next(300), $r[1] + 2); [D]::Key(0x5B, $false); [D]::Key(0x10, $false); Start-Sleep -m (Pick @(0, 100, 450))
       $s = [D]::FindWindow('GhostpaneTabs', [NullString]::Value)
-      if ([D]::IsWindowVisible($s) -and [D]::At($r[0] + 40, $r[1] + 12) -eq $s) { [void][D]::SetCursorPos($r[0] + $rnd.Next(300), $r[1] + 12); if ([D]::IsWindowVisible($s)) { [D]::Mouse($true); [D]::Mouse($false) } }
+      if ([D]::IsWindowVisible($s)) {
+        $t = [int[]]([D]::Frame($s) -split ','); $x = $t[0] + $rnd.Next([math]::Max(1, $t[2] - $t[0])); $y = $t[1] + 20
+        if ([D]::At($x, $y) -eq $s) { [void][D]::SetCursorPos($x, $y); [D]::Mouse($true); [D]::Mouse($false) }
+      }
+      [D]::Key(0x10, $true); [D]::Key(0x5B, $true)
     }
     else { $c = (Pick $commands), '--window', "$prefix $(Pick $names)" }
     $log += $c -join ' '

@@ -162,7 +162,9 @@ fn paint(hwnd: HWND) {
             let bright = if i == REMOVE { popup::DANGER } else { popup::ACCENT };
             let back = if hover { bright } else { popup::BACK };
             let color = if v.target.can[i] { popup::TITLE } else { popup::HOVER };
-            c.fill(button, back);
+            if hover {
+                c.round(button.inset(px(4)), px(6), back, popup::BACK);
+            }
             match AXES.get(i) {
                 Some(&axis) => icon(c, axis, button, px, color, back),
                 None => cross(c, button, px, color),

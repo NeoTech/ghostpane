@@ -135,15 +135,17 @@ try {
   function Hold([int[]]$keys, $test) { foreach ($k in $keys) { [T]::Key($k, $false) }; Soon $test; foreach ($k in $keys) { [T]::Key($k, $true) } }
   $cx = ($left[0] + $left[2]) / 2; $cy = ($left[1] + $left[3]) / 2; [void][T]::SetCursorPos($cx, $cy)
   Check 'no tabs in the middle of a pane' (Soon { !(Strip) })
-  $corner = { $s = Strip; if ($s) { $r = [T]::Frame($s); $r.L -eq $left[0] -and $r.T -eq $left[1] } }
-  Check 'holding Win+Shift shows them in the corner' (Hold $WIN, $SHIFT $corner)
+  [void][T]::SetCursorPos($left[0] + 200, $left[1] + 2); Start-Sleep -m 900
+  Check 'and none with the mouse at the top edge' (!(Strip)); [void][T]::SetCursorPos($cx, $cy)
+  $bottom = { $s = Strip; if ($s) { $r = [T]::Frame($s); [math]::Abs(($r.L + $r.Rt) / 2 - $cx) -le 1 -and $left[3] - $r.B -ge 20 -and $left[3] - $r.B -le 80 -and $r.T -gt $cy + 22 } }
+  Check 'holding Win+Shift shows them at the bottom' (Hold $WIN, $SHIFT $bottom)
   Check 'letting go hides them' (Soon { !(Strip) })
   Check 'and does not open the Start menu' ([T]::GetForegroundWindow() -eq $wins.A)
   [void][T]::SetCursorPos($rtop[0] + 200, $rtop[1] + 200)
   Check 'a pane with one window shows none' (!(Hold $WIN, $SHIFT { Strip }))
   [void][T]::SetCursorPos($cx, $cy); $ctl = Join-Path (Split-Path $Exe) ghostctl.exe
   Set-Content $env:GHOSTPANE_CONFIG 'update_check=false', 'next-tab=ctrl+alt+n'; & $ctl reload
-  Check 'other keys in the settings: those show them' (Hold $CTRL, $ALT $corner)
+  Check 'other keys in the settings: those show them' (Hold $CTRL, $ALT $bottom)
   Check 'and Win+Shift no longer does' ((Soon { !(Strip) }) -and !(Hold $WIN, $SHIFT { Strip }))
   Set-Content $env:GHOSTPANE_CONFIG 'update_check=false'; & $ctl reload; Focus A
   Start-Sleep 2

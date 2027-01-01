@@ -54,14 +54,15 @@ try {
   $first = Front; Check 'the front tab is on top' ((OnTop) -eq $first)
   Ctl next-tab --window $first; Check 'next-tab shows the other window' (Until { (Front) -ne $first -and (OnTop) -eq (Front) })
 
-  # The mouse at the top edge brings up the strip.
+  # Holding the keys brings up the strip, the mouse alone does not.
   [void][D]::SetCursorPos($cx, $cy); [void](Until { !(Popup GhostpaneTabs) }); Check 'no strip in the middle of a pane' (!(Popup GhostpaneTabs))
-  [void][D]::SetCursorPos($r[0] + 60, $r[1] + 2); Check 'the strip shows at the top edge' (Until { Popup GhostpaneTabs })
-  $t = Rect (Popup GhostpaneTabs); [void][D]::SetCursorPos($t[0] + 60, $t[1] + 16); Start-Sleep -m 200
-  Shot tabs @(($r[0] - 8), ([math]::Max(0, $r[1] - 8)), ($r[0] + 900), ($r[1] + 220))
+  [void][D]::SetCursorPos($r[0] + 60, $r[1] + 2); Start-Sleep -m 900; Check 'nor at its top edge' (!(Popup GhostpaneTabs))
+  [D]::Key($WIN, $false); [D]::Key($SHIFT, $false); Check 'the strip shows with the keys held' (Until { Popup GhostpaneTabs })
+  $t = Rect (Popup GhostpaneTabs); [void][D]::SetCursorPos($t[0] + 60, $t[1] + 20); Start-Sleep -m 600
+  Shot tabs @(($r[0] - 8), ($r[1] - 8), ($r[2] + 8), ($r[3] + 8))
   $was = Front; $other = $stack.Group.Window | ? { $_ -ne $was }
   $index = [array]::IndexOf(@(Ctl list | ? { $_ -match "^$($stack.Name)\s" } | % { ($_ -split "`t")[3] }), $other)
-  [void][D]::SetCursorPos($t[0] + ($t[2] - $t[0]) / 2 * ($index + 0.5), $t[1] + 16); [D]::Mouse($true); [D]::Mouse($false)
+  [void][D]::SetCursorPos($t[0] + ($t[2] - $t[0]) / 2 * ($index + 0.5), $t[1] + 20); [D]::Mouse($true); [D]::Mouse($false); [D]::Key($SHIFT, $true); [D]::Key($WIN, $true)
   Check 'clicking a tab shows that window' (Until { (Front) -eq $other -and (OnTop) -eq $other })
   [void][D]::SetCursorPos($cx, $cy); Check 'the strip goes away' (Until { !(Popup GhostpaneTabs) })
   $a = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea; Shot panes @($a.Left, $a.Top, $a.Right, $a.Bottom)

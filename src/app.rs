@@ -26,8 +26,7 @@ const DESKTOP_MS: u32 = 700;
 pub mod saved;
 
 const TAB_TICK_MS: u32 = 100;
-const TAB_REST_TICKS: i32 = 3;
-/// The same while holding the keys: long enough not to flash with every shortcut.
+/// How long to hold the keys for the tabs: long enough not to flash with every shortcut.
 const TAB_HOLD_TICKS: i32 = 2;
 const TAB_LEAVE_TICKS: i32 = 3;
 const HOLD_TICK_MS: u32 = 50;
@@ -35,8 +34,6 @@ const HOLD_TICK_MS: u32 = 50;
 const SPLIT_HOLD_TICKS: i32 = 6;
 /// How long the strip stays after switching tabs with the keyboard.
 const TAB_SHOW_TICKS: i32 = 12;
-/// How far below a pane's top edge the mouse may be, in pixels.
-const TAB_EDGE: i32 = 6;
 
 struct Monitor {
     name: String,
@@ -165,7 +162,7 @@ pub struct App {
     named: Option<HWND>,
     overlay: Overlay,
     strip: Strip,
-    /// Ticks that the mouse has been resting at the top of a pane, or away from the strip.
+    /// Ticks that the keys have been held over a pane with tabs, or let go again.
     hover: i32,
     watching_tabs: bool,
     /// Holding these shows the tabs of the pane under the mouse. 0 for never.
@@ -443,7 +440,7 @@ impl App {
         self.save_soon();
     }
 
-    /// Starts or keeps watching for the mouse if any pane has several windows.
+    /// Starts or keeps watching for the keys if any pane has several windows.
     fn watch_tabs(&mut self) {
         if !self.watching_tabs && self.docked.values().any(|s| s.tabs.len() > 1) {
             self.watching_tabs = true;
@@ -458,8 +455,8 @@ impl App {
         self.strip.show(pane, rect, items, stack.front);
     }
 
-    /// Shows the tab strip when the mouse rests at the top edge of a pane with several
-    /// windows, or anywhere on it with the right keys held, and hides it afterwards.
+    /// Shows the tab strip while the right keys are held with the mouse on a pane with
+    /// several windows, and hides it afterwards.
     fn tab_tick(&mut self) {
         if !self.docked.values().any(|s| s.tabs.len() > 1) {
             self.strip.hide();
@@ -471,32 +468,21 @@ impl App {
             return self.strip.hide();
         }
         let mouse = win::cursor();
-        // Holding the keys that switch tabs shows them from anywhere in the pane.
         let held = self.tab_modifiers != 0 && hooks::modifiers() == self.tab_modifiers;
-        // The gap above the pane counts too: at the top of the screen that is where
-        // the mouse stops.
-        let edge = |r: Rect| Rect::new(r.l, r.t - self.gap.max(1), r.r, r.t + TAB_EDGE);
-        let over = self.docked.iter().find_map(|(&pane, stack)| {
-            let r = self.target(pane).filter(|_| stack.tabs.len() > 1)?;
-            let look = if held && r.contains(mouse) {
-                mouse
-            } else if edge(r).contains(mouse) {
-                (mouse.0, r.t + TAB_EDGE)
-            } else {
-                return None;
-            };
+        let over = self.docked.iter().filter(|_| held).find_map(|(&pane, stack)| {
+            self.target(pane).filter(|r| stack.tabs.len() > 1 && r.contains(mouse))?;
             // Not when something else covers the pane.
-            let window = win::at(look);
+            let window = win::at(mouse);
             (stack.position(window).is_some() || self.splitter.owns(window)).then_some(pane)
         });
         if let Some((pane, strip)) = self.strip.shown() {
-            if let Some(other) = over.filter(|&o| held && o != pane) {
+            if let Some(other) = over.filter(|&o| o != pane) {
                 self.hover = 0;
                 self.strip.hide();
                 return self.show_tabs(other);
             }
             let several = self.docked.get(&pane).is_some_and(|s| s.tabs.len() > 1);
-            let near = over == Some(pane) || strip.inset(-TAB_EDGE).contains(mouse);
+            let near = over == Some(pane) || held && strip.contains(mouse);
             self.hover = if near { self.hover.min(0) } else { self.hover + 1 };
             if !several || self.hover >= TAB_LEAVE_TICKS {
                 self.strip.hide();
@@ -507,13 +493,10 @@ impl App {
             return;
         }
         self.hover = if over.is_some() && !win::key_down(VK_LBUTTON) { self.hover + 1 } else { 0 };
-        let rest = if held { TAB_HOLD_TICKS } else { TAB_REST_TICKS };
-        if let Some(pane) = over.filter(|_| self.hover >= rest) {
+        if let Some(pane) = over.filter(|_| self.hover >= TAB_HOLD_TICKS) {
             self.hover = 0;
-            if held {
-                // Letting go of Win should not open the Start menu now.
-                hooks::mask_start_menu();
-            }
+            // Letting go of Win should not open the Start menu now.
+            hooks::mask_start_menu();
             self.show_tabs(pane);
         }
     }

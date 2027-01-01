@@ -201,9 +201,12 @@ impl Config {
         actions.into_iter().find_map(of).unwrap_or(0)
     }
 
-    /// Holding these shows the tabs.
+    /// Holding these shows the tabs. Without any of their own, those of the split buttons.
     pub fn tab_modifiers(&self) -> u8 {
-        self.modifiers([Action::Tab(true), Action::Tab(false)])
+        match self.modifiers([Action::Tab(true), Action::Tab(false)]) {
+            0 => self.split_modifiers(),
+            own => own,
+        }
     }
 
     /// Holding these keeps the panes showing, and with them the selection.
@@ -316,7 +319,8 @@ mod tests {
         assert_eq!(parse("next-tab = none", iso).tab_modifiers(), WIN | SHIFT);
         assert_eq!(parse("next-tab = ctrl+alt+n", iso).split_modifiers(), WIN | SHIFT);
         assert_eq!(parse("split-vertical = ctrl+alt+n", iso).split_modifiers(), CTRL | ALT);
-        assert_eq!(parse("next-tab = none\nprevious-tab = none", iso).tab_modifiers(), 0);
+        assert_eq!(parse("next-tab = none\nprevious-tab = none", iso).tab_modifiers(), WIN | SHIFT);
+        assert_eq!(parse("next-tab = f9", iso).tab_modifiers(), WIN | SHIFT);
     }
 
     #[test]
