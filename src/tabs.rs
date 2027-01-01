@@ -17,6 +17,8 @@ const HEIGHT: i32 = 44;
 /// Around all tabs together, and beside the text of each.
 const PAD: i32 = 6;
 const TEXT_PAD: i32 = 18;
+/// Free on both sides of a tab.
+const GAP: i32 = 2;
 /// Of a tab. Windows itself rounds the corners of the strip.
 const RADIUS: i32 = 6;
 /// How wide a tab may get.
@@ -32,7 +34,7 @@ fn layout(pane: Rect, count: i32, text: i32, dpi: i32) -> (Rect, i32) {
     let scale = |v: i32| v * dpi / 96;
     let (pad, height) = (scale(PAD), scale(HEIGHT));
     let room = (pane.w() - 2 * scale(MARGIN) - 2 * pad) / count.max(1);
-    let tab = (text + 2 * scale(TEXT_PAD)).clamp(scale(TAB.0), scale(TAB.1)).min(room).max(1);
+    let tab = (text + 2 * (scale(TEXT_PAD) + scale(GAP))).clamp(scale(TAB.0), scale(TAB.1)).min(room).max(1);
     let w = tab * count + 2 * pad;
     let margin = scale(MARGIN).min((pane.h() / 2 - scale(MIDDLE) - height).max(0));
     let (l, b) = (pane.l + (pane.w() - w) / 2, pane.b - margin);
@@ -114,7 +116,7 @@ fn paint(hwnd: HWND) {
             let (bold, plain) = (Font::new(scale(13), true), Font::new(scale(13), false));
             for (i, (_, title)) in v.items.iter().enumerate() {
                 let l = scale(PAD) + v.tab * i as i32;
-                let r = Rect::new(l + scale(2), scale(PAD), l + v.tab - scale(2), scale(HEIGHT - PAD));
+                let r = Rect::new(l + scale(GAP), scale(PAD), l + v.tab - scale(GAP), scale(HEIGHT - PAD));
                 let front = i == v.front;
                 if v.hover == Some(i) || front {
                     let back = if front { popup::RAISED } else { popup::HOVER };
@@ -177,11 +179,13 @@ mod tests {
     fn centered_at_the_bottom_with_a_margin() {
         for dpi in [96, 144, 192] {
             let pane = Rect::new(100, 50, 2100, 1250);
-            let (r, tab) = layout(pane, 3, 80, dpi);
+            let text = 110 * dpi / 96;
+            let (r, tab) = layout(pane, 3, text, dpi);
             // Half a pixel off when the width is odd.
             assert!((r.center().0 - pane.center().0).abs() <= 1);
             assert_eq!(pane.b - r.b, MARGIN * dpi / 96);
-            assert!(tab >= 80 + 2 * TEXT_PAD * dpi / 96, "no padding around the text");
+            // What paint() leaves for the title.
+            assert!(tab - 2 * (GAP * dpi / 96) - 2 * (TEXT_PAD * dpi / 96) >= text, "the title is cut off");
         }
     }
 
