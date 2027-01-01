@@ -195,6 +195,22 @@ impl Canvas {
         }
     }
 
+    /// A filled rectangle with smooth round corners, on a ground of the color `back`.
+    pub fn round(&self, r: Rect, radius: i32, color: COLORREF, back: COLORREF) {
+        let radius = radius.min(r.w() / 2).min(r.h() / 2).max(0);
+        self.fill(r, color);
+        for y in 0..radius {
+            for x in 0..radius {
+                let c = blend(color, back, corner(x, y, radius));
+                for px in [r.l + x, r.r - 1 - x] {
+                    for py in [r.t + y, r.b - 1 - y] {
+                        unsafe { SetPixelV(self.dc, px, py, c) };
+                    }
+                }
+            }
+        }
+    }
+
     pub fn text(&self, text: &str, font: &Font, color: COLORREF, r: Rect, align: Align) {
         let mut r = RECT { left: r.l, top: r.t, right: r.r, bottom: r.b };
         let side = if align == Align::Center { DT_CENTER } else { DT_LEFT };
@@ -206,6 +222,23 @@ impl Canvas {
             SelectObject(self.dc, old);
         }
     }
+}
+
+/// How much of a pixel is inside a round corner, 0 to 16. The pixel (0, 0) is the outermost.
+fn corner(x: i32, y: i32, radius: i32) -> u32 {
+    // 4 x 4 points in each pixel, in eighths of a pixel.
+    let point = |n: i32, i: i32| (radius - n) * 8 - 2 * i - 1;
+    let inside = |i: i32| {
+        let (dx, dy) = (point(x, i % 4), point(y, i / 4));
+        dx * dx + dy * dy <= radius * radius * 64
+    };
+    (0..16).filter(|&i| inside(i)).count() as u32
+}
+
+/// `part` sixteenths of `a`, the rest `b`.
+fn blend(a: COLORREF, b: COLORREF, part: u32) -> COLORREF {
+    let mix = |shift: u32| ((a >> shift & 0xff) * part + (b >> shift & 0xff) * (16 - part) + 8) / 16;
+    rgb(mix(0), mix(8), mix(16))
 }
 
 /// How wide a text is in pixels.
@@ -241,5 +274,31 @@ pub fn paint(hwnd: HWND, draw: impl FnOnce(&Canvas)) {
         DeleteObject(bitmap as _);
         DeleteDC(dc);
         EndPaint(hwnd, &ps);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corners_are_round_and_smooth() {
+        for radius in [3, 6, 12] {
+            assert_eq!(corner(0, 0, radius), 0, "the tip is outside");
+            assert_eq!(corner(radius - 1, radius - 1, radius), 16, "the middle is inside");
+            let all: Vec<u32> = (0..radius * radius).map(|i| corner(i % radius, i / radius, radius)).collect();
+            assert!(all.iter().any(|&c| c > 0 && c < 16), "no smooth edge");
+            // As much as a quarter of a circle, within 3 %.
+            let area = all.iter().sum::<u32>() as f64 / 16.0;
+            let circle = std::f64::consts::PI * (radius * radius) as f64 / 4.0;
+            assert!((area - circle).abs() < 0.03 * circle, "{area} {circle}");
+        }
+    }
+
+    #[test]
+    fn colors_blend() {
+        assert_eq!(blend(ACCENT, BACK, 16), ACCENT);
+        assert_eq!(blend(ACCENT, BACK, 0), BACK);
+        assert_eq!(blend(rgb(0, 100, 200), rgb(100, 0, 0), 8), rgb(50, 50, 100));
     }
 }

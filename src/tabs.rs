@@ -17,6 +17,8 @@ const HEIGHT: i32 = 44;
 /// Around all tabs together, and beside the text of each.
 const PAD: i32 = 6;
 const TEXT_PAD: i32 = 18;
+/// Of a tab. Windows itself rounds the corners of the strip.
+const RADIUS: i32 = 6;
 /// How wide a tab may get.
 const TAB: (i32, i32) = (110, 260);
 /// To the edges of the pane.
@@ -116,10 +118,12 @@ fn paint(hwnd: HWND) {
                 let front = i == v.front;
                 if v.hover == Some(i) || front {
                     let back = if front { popup::RAISED } else { popup::HOVER };
-                    c.fill(r, back);
+                    c.round(r, scale(RADIUS), back, popup::BACK);
                 }
                 if front {
-                    c.fill(Rect { t: r.b - scale(3), ..r }, popup::ACCENT);
+                    // A line with round ends under the title.
+                    let line = Rect::new(r.l + scale(TEXT_PAD), r.b - scale(6), r.r - scale(TEXT_PAD), r.b - scale(3));
+                    c.round(line, scale(3) / 2, popup::ACCENT, popup::RAISED);
                 }
                 let (font, color) =
                     if front { (&bold, popup::TITLE) } else { (&plain, popup::TEXT) };
