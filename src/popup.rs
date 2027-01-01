@@ -208,6 +208,20 @@ impl Canvas {
     }
 }
 
+/// How wide a text is in pixels.
+pub fn text_width(hwnd: HWND, text: &str, font: &Font) -> i32 {
+    unsafe {
+        let dc = GetDC(hwnd);
+        let old = SelectObject(dc, font.0 as _);
+        let text = wide(text);
+        let mut size: SIZE = zeroed();
+        GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut size);
+        SelectObject(dc, old);
+        ReleaseDC(hwnd, dc);
+        size.cx
+    }
+}
+
 /// Handles WM_PAINT. Draws off screen first, so nothing flickers.
 pub fn paint(hwnd: HWND, draw: impl FnOnce(&Canvas)) {
     unsafe {

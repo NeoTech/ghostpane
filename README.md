@@ -66,14 +66,15 @@ Win+Shift+H lists them all, with any changes you made:
 
 ## Several windows in one pane
 
-Windows that share a pane lie on top of each other. Rest the mouse at the top edge of the
-pane to see their tabs, and click one to bring it to the front. The others are only
-covered, never hidden or minimized.
+Windows that share a pane lie on top of each other. Hold Win+Shift with the mouse anywhere
+in the pane to see their tabs at the bottom, and click one to bring it to the front. The
+others are only covered, never hidden or minimized. Let go of the keys and the tabs are
+gone; the mouse alone never brings them up.
 
-Holding Win+Shift shows the tabs too, with the mouse anywhere in the pane. If you change
-the `next-tab` shortcut in the settings, hold the modifier keys of that one instead.
+If you change the `next-tab` shortcut in the settings, hold the modifier keys of that one
+instead.
 
-![Tabs at the top of a pane](docs/tabs.png)
+![Tabs at the bottom of a pane](docs/tabs.png)
 
 ## Splitting and removing with the mouse
 
